@@ -156,6 +156,9 @@ def generate_launch_description():
             ('imu', '/imu/raw'),  # robot_localization ROS 2 subscription name
             ('imu/data', '/imu/raw'),
             ('gps/fix', '/gps/fix'),
+            # Use the global EKF reference so odometry/gps is expressed in map.
+            # The global EKF can initialize from /odom/local before the first
+            # GPS correction; this is the standard dual-EKF data flow.
             ('odometry/filtered', '/odom/global'),
             ('odometry/gps', '/odom/gps')
         ]
@@ -263,6 +266,25 @@ def generate_launch_description():
         ]
     )
 
+    # mavros_node creates plugin nodes dynamically, after its parameter files
+    # and remapping rules have been consumed. Configure the local-position
+    # plugin through its runtime parameter service once it exists.
+    configure_mavros_frames = TimerAction(
+        period=5.0,
+        actions=[
+            ExecuteProcess(
+                cmd=['ros2', 'param', 'set', '/mavros/local_position',
+                     'frame_id', 'odom'],
+                output='screen'
+            ),
+            ExecuteProcess(
+                cmd=['ros2', 'param', 'set', '/mavros/local_position',
+                     'tf.frame_id', 'odom'],
+                output='screen'
+            ),
+        ]
+    )
+
     robot_state_publisher_node = OpaqueFunction(function=load_urdf)
 
     return LaunchDescription(
@@ -277,6 +299,7 @@ def generate_launch_description():
             ekf_local_node_delayed,
             ekf_global_node_delayed,
             set_mavros_message_rate,
+            configure_mavros_frames,
             robot_state_publisher_node,
         ]
     )

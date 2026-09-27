@@ -47,12 +47,9 @@ def test_nav2_rate_and_tf_contract():
         assert not any(config.get(key) for key in ('odom2', 'odom3'))
 
 
-def test_mavros_frames_are_scoped_to_exact_plugin_nodes():
+def test_mavros_global_defaults_do_not_relabel_sensor_frames():
     config = yaml.safe_load((ROOT / 'config/mavros.yaml').read_text())
     assert 'frame_id' not in config['/**']['ros__parameters']
-    assert config['/mavros/imu']['ros__parameters']['frame_id'] == 'base_link'
-    assert config['/mavros/local_position']['ros__parameters']['frame_id'] == 'odom'
-    assert config['/mavros/global_position']['ros__parameters']['frame_id'] == 'gps_link'
 
 
 def test_mavros_relays_preserve_sensor_abstraction_at_safe_rates():
@@ -66,3 +63,8 @@ def test_mavros_relays_preserve_sensor_abstraction_at_safe_rates():
     assert "('mavros_odom_rate', '20.0'" in launch
     assert "('mavros_imu_rate', '20.0'" in launch
     assert "('mavros_gps_rate', '5.0'" in launch
+    navsat_block = launch.split('navsat_transform_node = Node(', 1)[1].split(
+        'ekf_local_node = Node(', 1)[0]
+    assert "('odometry/filtered', '/odom/global')" in navsat_block
+    assert "'frame_id', 'odom'" in launch
+    assert "'tf.frame_id', 'odom'" in launch
