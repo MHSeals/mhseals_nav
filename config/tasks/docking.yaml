@@ -4,10 +4,10 @@ banners: [red_circle, red_triangle, red_square, red_plus,
           green_circle, green_triangle, green_square, green_plus,
           blue_circle, blue_triangle, blue_square, blue_plus]
 vessels: [yellow_target_boat, black_target_boat]
-berth: 0.85             # m from the banner to the boat's centre when docked
+berth: 1.2              # m from the banner to the boat's centre: bow 0.67 m off the spine, stern in the bay
 staging: 3.0            # m out from the banner, lined up before sliding in
 bay_depth: 1.5          # m the bay reaches out from the spine
 dock_time: 5.0          # s held in the bay
 search_distance: 20.0
-time_limit: 240.0
+time_limit: 360.0       # includes driving to the task area
 timeout: 240.0
