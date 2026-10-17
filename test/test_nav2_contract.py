@@ -15,6 +15,9 @@ def test_omni_mppi_and_command_limits():
     assert controller['progress_checker_plugins'] == ['progress_checker']
     assert mppi['plugin'] == 'nav2_mppi_controller::MPPIController'
     assert mppi['motion_model'] == 'Omni'
+    # MPPI advances its plan one model_dt per control cycle.
+    assert mppi['model_dt'] == 1.0 / controller['controller_frequency']
+    assert mppi['prune_distance'] >= mppi['vx_max'] * mppi['time_steps'] * mppi['model_dt']
     assert 'CostCritic' in mppi['critics'] and mppi['CostCritic']['consider_footprint']
     # The camera looks forward: prefer facing along the path.
     assert mppi['PathAngleCritic']['mode'] == 0 and 'PreferForwardCritic' in mppi['critics']
@@ -23,8 +26,9 @@ def test_omni_mppi_and_command_limits():
     assert smoother['max_velocity'] == [mppi['vx_max'], mppi['vy_max'], mppi['wz_max']]
     assert smoother['min_velocity'] == [mppi['vx_min'], -mppi['vy_max'], -mppi['wz_max']]
     assert smoother['velocity_timeout'] > 0
-    for checker in controller['goal_checker_plugins']:
-        assert controller[checker]['plugin'] == 'nav2_controller::StoppedGoalChecker'
+    assert controller['precise_goal_checker']['plugin'] == 'nav2_controller::StoppedGoalChecker'
+    assert (controller['precise_goal_checker']['xy_goal_tolerance']
+            < controller['general_goal_checker']['xy_goal_tolerance'])
 
 
 def test_inflation_leaves_a_six_foot_gate_open():
