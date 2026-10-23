@@ -33,14 +33,37 @@ def load_overlay(path):
     return data
 
 
+EKF_NODES = {'ekf_local', 'ekf_global', 'navsat_transform'}
+
+
 def ekf_overlay(path, node):
     """Parameters the overlay sets for one EKF/navsat node, flat or under ros__parameters."""
-    section = load_overlay(path).get(node) or {}
+    overlay = load_overlay(path)
+    for key in overlay.keys() - EKF_NODES:
+        log.warning('Ignoring overlay key %r in %s: use node-keyed sections (%s), not /**',
+                    key, path, ', '.join(sorted(EKF_NODES)))
+    section = overlay.get(node) or {}
     if not isinstance(section, dict):
         log.error('Ignoring overlay section %s in %s: not a mapping', node, path)
         return {}
     params = section.get('ros__parameters', section)
     return params if isinstance(params, dict) else {}
+
+
+def valid_numbers(controller, follow):
+    """True when the values derived() computes from are numbers and the frequency is positive."""
+    values = {'controller_frequency': controller.get('controller_frequency', 1)}
+    for key in ('vx_max', 'time_steps', 'model_dt', 'vx_std', 'vy_std', 'wz_std', 'vy_max', 'wz_max'):
+        if key in follow:
+            values[key] = follow[key]
+    for key, value in values.items():
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            log.error('Not deriving navigation limits: %s = %r is not a number', key, value)
+            return False
+    if values['controller_frequency'] <= 0:
+        log.error('Not deriving navigation limits: controller_frequency must be positive')
+        return False
+    return True
 
 
 def derived(config, original=None):
@@ -56,6 +79,8 @@ def derived(config, original=None):
     if follow is None:
         return result
     original = (original or config)['controller_server']['ros__parameters']['FollowPath']
+    if not valid_numbers(controller, follow):
+        return result
     if 'controller_frequency' in controller:
         follow['model_dt'] = round(1 / controller['controller_frequency'], 6)
     # Sampling noise above an axis limit would clip most samples.
@@ -68,7 +93,9 @@ def derived(config, original=None):
     smoother = result.get('velocity_smoother', {}).get('ros__parameters')
     if smoother is not None:
         for key, limits in (('max_velocity', ('vx_max', 'vy_max', 'wz_max')),
-                            ('min_velocity', ('vx_min', '-vy_max', '-wz_max'))):
+                            ('min_velocity', ('vx_min', '-vy_max', '-wz_max')),
+                            ('max_accel', ('ax_max', 'ay_max', 'az_max')),
+                            ('max_decel', ('ax_min', '-ay_max', '-az_max'))):
             for index, name in enumerate(limits):
                 sign, name = (-1, name[1:]) if name[0] == '-' else (1, name)
                 if name in follow and key in smoother:
