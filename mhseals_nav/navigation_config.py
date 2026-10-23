@@ -79,7 +79,7 @@ def valid_numbers(controller, follow):
 def derived(config, original=None):
     """Return config with the values that follow from others recomputed.
 
-    The smoother passes what MPPI may command, MPPI advances one model_dt per
+    The smoother passes what MPPI may command, the rotation shim turns no faster than it, MPPI advances one model_dt per
     control cycle, and the plan must reach the whole horizon. original is the
     current tuning whose prune_distance is a floor.
     """
@@ -100,6 +100,10 @@ def derived(config, original=None):
     if 'vx_max' in follow:
         follow['prune_distance'] = max(original.get('prune_distance', 0.), round(
             1.2 * follow['vx_max'] * follow.get('time_steps', 56) * follow.get('model_dt', .05), 2))
+    # The shim's look-ahead and closed-loop accel assume the rates MPPI is held to.
+    for shim, limit in (('rotate_to_heading_angular_vel', 'wz_max'), ('max_angular_accel', 'az_max')):
+        if shim in follow and limit in follow:
+            follow[shim] = follow[limit]
     smoother = result.get('velocity_smoother', {}).get('ros__parameters')
     if smoother is not None:
         for key, limits in (('max_velocity', ('vx_max', 'vy_max', 'wz_max')),
@@ -123,13 +127,21 @@ def warn_overridden(limits, result, path=()):
                         '.'.join(path + (key,)), value, result.get(key))
 
 
+def wrong_sign(default, value):
+    """True when value is on the other side of zero than default; zero only fits a default that is <= 0 (a minimum)."""
+    return value * default < 0 or (default > 0 and value == 0)
+
+
 def typed_like(base, limits, path=(), keep_sign=True):
     """Copy of limits with ints widened to float where base holds a float.
 
     Non-numbers, non-finite values and values whose sign differs from the base
-    (or is zero where the base is not) are dropped, so the base value stays.
+    (or is zero where the base is positive) are dropped, so the base value stays.
 
     keep_sign=False skips the sign check for parameters that may be negative.
+
+    Where base holds an int, an integral float becomes an int and any other
+    non-integer is dropped.
 
     Nav2 rejects a params file whose parameter changes type, so a hand-edited
     `vx_max: 1` must not reach it as an integer.
@@ -143,10 +155,17 @@ def typed_like(base, limits, path=(), keep_sign=True):
             if isinstance(value, bool) or not isinstance(value, (int, float)):
                 log.error('Ignoring overlay %s = %r: not a number', '.'.join(path + (key,)), value)
                 continue
-            if not isfinite(value) or (keep_sign and default and value * default <= 0):
+            if not isfinite(value) or (keep_sign and wrong_sign(default, value)):
                 log.error('Ignoring overlay %s = %r: not finite or out of range', '.'.join(path + (key,)), value)
                 continue
             result[key] = float(value)
+        elif isinstance(default, int) and not isinstance(default, bool):
+            if isinstance(value, float) and isfinite(value) and value == int(value):
+                value = int(value)
+            if isinstance(value, bool) or not isinstance(value, int):
+                log.error('Ignoring overlay %s = %r: not an integer', '.'.join(path + (key,)), value)
+                continue
+            result[key] = value
         else:
             result[key] = value
     return result

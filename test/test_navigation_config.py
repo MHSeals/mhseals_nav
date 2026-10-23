@@ -103,6 +103,13 @@ def test_derived_ties_smoother_accel_to_mppi():
     assert smoother['max_decel'] == [-.2, -.15, -.4]
 
 
+def test_derived_ties_shim_rotation_to_mppi():
+    follow = {'wz_max': .2, 'az_max': .3, 'rotate_to_heading_angular_vel': .3, 'max_angular_accel': .5}
+    config = {'controller_server': {'ros__parameters': {'FollowPath': follow}}}
+    shim = derived(config)['controller_server']['ros__parameters']['FollowPath']
+    assert (shim['rotate_to_heading_angular_vel'], shim['max_angular_accel']) == (.2, .3)
+
+
 def overlay_params(**params):
     base = {'controller_server': {'ros__parameters': {'controller_frequency': 10., 'FollowPath': {
         'vx_max': .4, 'model_dt': .1, 'time_steps': 40, 'prune_distance': 3.}}},
@@ -135,3 +142,32 @@ def test_non_finite_zero_and_negative_overlay_values_keep_the_base(caplog):
             base, merged = overlay_params(**params)
         assert merged == merge_limits(base, {}), params
         assert 'out of range' in caplog.text
+
+
+def follow_path(**params):
+    base, _ = overlay_params()
+    limits = {'controller_server': {'ros__parameters': {'FollowPath': params}}}
+    return merge_limits(base, limits)['controller_server']['ros__parameters']['FollowPath']
+
+
+def test_integral_float_for_an_integer_key_launches_as_int_and_others_keep_the_base(caplog):
+    steps = follow_path(time_steps=56.0)['time_steps']
+    assert steps == 56 and type(steps) is int
+    for value in (56.5, float('nan'), '56', True):
+        caplog.clear()
+        with caplog.at_level('ERROR'):
+            assert follow_path(time_steps=value)['time_steps'] == 40
+        assert 'not an integer' in caplog.text
+
+
+def test_zero_minimum_forbids_reversing_and_reaches_the_smoother(caplog):
+    base = {'controller_server': {'ros__parameters': {'FollowPath': {
+                'vx_min': -.1, 'model_dt': .1, 'time_steps': 10, 'prune_distance': 1.}}},
+            'velocity_smoother': {'ros__parameters': {'min_velocity': [-.1, -.5, -.5]}}}
+    for zero in (0, 0.):
+        limits = {'controller_server': {'ros__parameters': {'FollowPath': {'vx_min': zero}}}}
+        with caplog.at_level('ERROR'):
+            result = merge_limits(base, limits)
+        assert result['controller_server']['ros__parameters']['FollowPath']['vx_min'] == 0.
+        assert result['velocity_smoother']['ros__parameters']['min_velocity'][0] == 0.
+    assert 'out of range' not in caplog.text
