@@ -71,6 +71,17 @@ def rc_rate_low(arrivals, now, window=5., min_hz=10., min_channels=8):
     return good / window < min_hz
 
 
+def rate_shortfalls(counts, span, wanted, tolerance=0.7):
+    """(id, wanted Hz, measured Hz) for every requested id arriving below tolerance * wanted.
+
+    counts maps message id to messages seen over span seconds, e.g. from a bag of
+    /uas1/mavlink_source after connect or an FCU reboot. Ids wanted at 0 or less are skipped.
+    """
+    measured = {i: counts.get(i, 0) / span for i in wanted}
+    return [(i, hz, measured[i]) for i, hz in sorted(wanted.items())
+            if hz > 0 and measured[i] < tolerance * hz]
+
+
 def from_fcu(sysid, compid, fcu_sysid=1):
     """True for the autopilot's own messages, not a routed GCS or companion's."""
     return sysid == fcu_sysid and compid == MAV_COMP_ID_AUTOPILOT1
@@ -106,6 +117,11 @@ def request_rates(rates, call, log, attempts=3, wait=8., sleep=time.sleep):
             log(f'message {message_id} at {hz:g} Hz: failed')
 
 
+def is_duplicate_trigger(last, now, window=5.):
+    """True when a reboot signal follows another within `window` s (state edge plus boot clock)."""
+    return last is not None and now - last < window
+
+
 def decode_ekf_status(msgid, length, payload64):
     """Raw MAVLink fields -> {flags, names, variances...}, or None for other messages.
 
@@ -130,12 +146,25 @@ def ekf_status_values(status):
     return (1 if stuck else 0), ','.join(status['names']), values
 
 
+def spin_until_shutdown(node):
+    """Spin until SIGINT; the wait-set RCLError of a context shut down mid-spin is a clean exit."""
+    import rclpy
+    from rclpy.executors import ExternalShutdownException
+    from rclpy.impl.implementation_singleton import rclpy_implementation
+    try:
+        rclpy.spin(node)
+    except (KeyboardInterrupt, ExternalShutdownException):
+        pass
+    except rclpy_implementation.RCLError:
+        if rclpy.ok():
+            raise
+
+
 def main(args=None):
     import rclpy
     from diagnostic_msgs.msg import DiagnosticStatus, KeyValue
     from mavros_msgs.msg import Mavlink, RCIn, State
     from mavros_msgs.srv import MessageInterval
-    from rclpy.executors import ExternalShutdownException
     from rclpy.node import Node
     from rclpy.qos import qos_profile_sensor_data
 
@@ -151,10 +180,18 @@ def main(args=None):
     # Not set at start: the first connected /mavros/state is a False->True edge and asks.
     connected = [False]
     sent = [[]]  # last requested list, so dropped ids can be reset
+    last_reboot = [None]
+
+    def reboot_seen():
+        # One reboot shows as both a state edge and a boot-clock reset; ask once.
+        now = time.monotonic()
+        if not is_duplicate_trigger(last_reboot[0], now):
+            wanted.set()
+            last_reboot[0] = now
 
     def receive_state(state):
         if reconnected(connected[0], state.connected):
-            wanted.set()
+            reboot_seen()
         connected[0] = state.connected
 
     def call(message_id, hz):
@@ -186,7 +223,7 @@ def main(args=None):
         if now_ms is not None and from_fcu(msg.sysid, msg.compid, fcu_sysid):
             if rebooted(boot_ms[0], now_ms):
                 node.get_logger().info('FCU boot time went backwards; requesting rates again')
-                wanted.set()
+                reboot_seen()
             boot_ms[0] = now_ms
         status = decode_ekf_status(msg.msgid, msg.len, msg.payload64)
         if status is None:
@@ -229,9 +266,7 @@ def main(args=None):
     node.create_timer(1., check_rc_rate)
     threading.Thread(target=work, daemon=True).start()
     try:
-        rclpy.spin(node)
-    except (KeyboardInterrupt, ExternalShutdownException):
-        pass
+        spin_until_shutdown(node)
     finally:
         node.destroy_node()
         rclpy.try_shutdown()
