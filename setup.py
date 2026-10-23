@@ -33,6 +33,7 @@ data_files = [
 data_files += package_files('description')
 data_files += package_files('urdf')
 data_files += package_files(os.path.join('config', 'tasks'))
+data_files += package_files(os.path.join('config', 'fcu'))
 
 setup(
     name=package_name,
@@ -52,7 +53,6 @@ setup(
     entry_points={
         "console_scripts": [
             "twist_converter = mhseals_nav.twist_converter:main",
-            "lidar_flattener = mhseals_nav.lidar_flattener:main",
             "object_tracker = mhseals_nav.object_tracker:main",
             "thruster_allocation = mhseals_nav.thruster_allocation:main",
             "zed_detections_converter = mhseals_nav.zed_detections_converter:main",

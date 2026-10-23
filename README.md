@@ -89,7 +89,7 @@ RViz markers retain their track IDs across update gaps and expire with `track_ti
 
 The validated `crane_ml` RoboBoat stack is the reference for the live navigation contract: authoritative `odom → base_link` at 50 Hz, a 10 Hz 3-D LiDAR cloud, and LiDAR-fed rolling costmaps at 10 Hz local / 5 Hz global. It deliberately validates authoritative-odometry navigation rather than SLAM ([baseline](https://github.com/1unarzDev/crane_ml/blob/main/Docs/RoboBoatNavigationBaseline.md)). This package preserves that contract on the boat while adding optional lidar-cloud RTABMap mapping.
 
-On the physical ArduPilot path, `odom.launch.py` starts `mavros_setup`, which requests the MAVLink message rates (`GLOBAL_POSITION_INT` 20 Hz, `ATTITUDE`/`ATTITUDE_QUATERNION` 20, `GPS_RAW_INT` 5, `RAW_IMU` 10, `SYS_STATUS` and `EKF_STATUS_REPORT` 2) and repeats them whenever `/mavros/state` reconnects, adapts `/mavros/global_position/local` to `/odom/mavros`, and publishes the local EKF at 30 Hz. The adapter rotates ENU linear velocity into body FLU using the message’s FCU attitude and replaces unknown covariance with `mavros_velocity_stddev` (default 0.3 m/s per axis; in the default GPS velocity mode each `GPS_RAW_INT` sample is fused once with the receiver's `vel_acc` as sigma). Simulation with `fcu:=false` already supplies body velocity. `/mavros/local_position/odom` is silent on the rover profile and unused. The VLP16 driver runs at 600 RPM (10 scans/s); `sensors.launch.py` gives the driver/transform pair the large-data profile in `config/fastdds_large_data.xml`, while odometry and TF use normal DDS. On the sensor host, the `lidar_relay` executable republishes the cloud on normal DDS with one reliable writer compatible with both RViz and Nav2, so each timestamp represents one scan. Its bounded cloud uses an odd sampling stride to retain all 16 laser rings.
+On the physical ArduPilot path, `odom.launch.py` starts `mavros_setup`, which requests the MAVLink message rates (`GLOBAL_POSITION_INT` 20 Hz, `ATTITUDE`/`ATTITUDE_QUATERNION` 20, `GPS_RAW_INT` 5, `RAW_IMU` 10, `RC_CHANNELS` 25, `SYS_STATUS` and `EKF_STATUS_REPORT` 2) and repeats them whenever `/mavros/state` reconnects, adapts `/mavros/global_position/local` to `/odom/mavros`, and publishes the local EKF at 30 Hz. The adapter rotates ENU linear velocity into body FLU using the message’s FCU attitude and replaces unknown covariance with `mavros_velocity_stddev` (default 0.3 m/s per axis; in the default GPS velocity mode each `GPS_RAW_INT` sample is fused once with the receiver's `vel_acc` as sigma). Simulation with `fcu:=false` already supplies body velocity. `/mavros/local_position/odom` is silent on the rover profile and unused. The VLP16 driver runs at 600 RPM (10 scans/s); `sensors.launch.py` gives the driver/transform pair the large-data profile in `config/fastdds_large_data.xml`, while odometry and TF use normal DDS. On the sensor host, the `lidar_relay` executable republishes the cloud on normal DDS with one reliable writer compatible with both RViz and Nav2, so each timestamp represents one scan. Its bounded cloud uses an odd sampling stride to retain all 16 laser rings.
 
 The FCU must supply a calibrated absolute heading: ROS ENU yaw = 90° − compass heading (195° bow heading means −105° ENU). Check `/mavros/global_position/compass_hdg` outside, away from metal, against the physical bow. Enable the intended calibrated compass in Mission Planner; board orientation and compass rotation describe their actual mounts. Do not hide an FCU heading error with URDF rotation or `navsat_transform.yaw_offset`.
 
@@ -107,6 +107,23 @@ ros2 topic echo /info --once
 RTABMap should report a live input frequency and publish `/map` while the boat moves. `slam.launch.py` disables RGB/depth synchronization because those camera topics live on the Jetson's separate ROS domain. Nav2 paths and costmaps remain independent of RTABMap and use the EKF `map → odom → base_link` tree.
 
 The checked-in Nav2 profile updates the local costmap at 10 Hz and the global costmap at 2 Hz (published at 1 Hz) with 0.20 m cells, below the `crane_ml` baseline of 5 Hz, to spare the ODROID; planning runs at 1 Hz. Restart `navigation.launch.py` after changing these parameters; an already active lifecycle node retains its previous values.
+
+### FCU parameters
+
+`config/fcu/blastoise.param` is the FCU's as-found state on 2026-10-22 (ArduRover 4.6.3, Cube Orange+), still holding the test-night values `EK3_SRC1_YAW=8` (GSF) and `COMPASS_USE=0`: no compass is used, so the EKF yaw stays 0 and the EKF sits in `CONST_POS_MODE`. Odometry from that window is invalid for heading and velocity. Diff each write against the file, write the batch on land, reboot, then snapshot again. Target values:
+
+| Param | Now | Target | Why |
+|---|---|---|---|
+| `EK3_SRC1_YAW` | 8 | 1 | Compass yaw |
+| `COMPASS_USE` | 0 | 1 | The Here4 (RM3100) is the cleanest, external compass |
+| `COMPASS_USE2`, `COMPASS_USE3` | 0 | 0 | The internal mag reads 3x the expected horizontal field |
+| `COMPASS_OFS_X/Y/Z` | -529/-873/864 | from the fixed-yaw calibration (MAV_CMD 42006), never hand-typed | The stored offsets give \|B\| 1669 mG against about 470 expected |
+| `GPS1_POS_X/Y/Z` | 0 | measured Here4 offset from the Cube (FRD, m) | Lever arm for RTK and velocity under yaw rate |
+| `SYSID_MYGCS` | 42 | 255 | Match MAVROS `system_id` |
+| `GPS_DRV_OPTIONS` | 0 | 64 for one diagnostic boot, then 0 | Logs each injected RTCM frame |
+| `LOG_DISARMED` | 0 | 1 during RTK and calibration tests only | Logs while on the trailer |
+
+Leave `EK3_MAG_CAL`, the `EK3_GSF_*` masks (the emergency yaw reset), `GPS_INJECT_TO` and `SR0_*` alone: message rates come from `mavros_setup`, not the FCU. Once the compass yaw is restored, lower MAVROS's `/mavros/imu` `orientation_stdev` from its 1.0 rad default so the EKF can use it.
 
 ### Tasks
 
