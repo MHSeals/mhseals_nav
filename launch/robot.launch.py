@@ -1,10 +1,10 @@
-from mhseals_nav.navigation_config import persistent_limits_path
 from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument, IncludeLaunchDescription, TimerAction
 from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch.substitutions import LaunchConfiguration, PathJoinSubstitution
 from launch_ros.substitutions import FindPackageShare
 from launch.conditions import IfCondition
+from mhseals_nav.navigation_config import persistent_limits_path
 from mhseals_nav.startup_snapshot import snapshot_root, snapshot_scope
 
 def generate_launch_description():
@@ -12,6 +12,7 @@ def generate_launch_description():
 
     launch_args = [
         # General
+        ('config_candidate', '', 'Exact owner-prepared startup candidate'),
         ('config_root', snapshot_root(), 'Local immutable startup artifact root'),
         ('config_scope', snapshot_scope(), 'Session identity; reuse for partial restart'),
         ('sim', 'true', 'Use simulation time'),
@@ -33,7 +34,8 @@ def generate_launch_description():
         ('rtabmap_params_file', PathJoinSubstitution([mhseals_nav_dir, 'config', 'rtabmap.yaml']), 'Path to RTAB-Map parameters file'),
         ('nav2_params_file', PathJoinSubstitution([mhseals_nav_dir, 'config', 'nav2_params.yaml']), 'Path to Nav2 parameters file'),
 
-        ('limits_file', persistent_limits_path(), 'Persistent Nav2 overlay; empty disables overlay'),
+        ('limits_file', persistent_limits_path(),
+         'Persistent Nav2 overlay; empty disables overlay'),
 
         # Sensors
         ('camera_name', 'front', 'ZED camera namespace (see camera.launch.py)'),
@@ -83,6 +85,7 @@ def generate_launch_description():
             [mhseals_nav_dir, 'launch', 'navigation.launch.py'])),
         launch_arguments={
             'sim': launch_configurations['sim'],
+            'config_candidate': launch_configurations['config_candidate'],
             'config_root': launch_configurations['config_root'],
             'config_scope': launch_configurations['config_scope'],
             'params_file': launch_configurations['nav2_params_file'],
