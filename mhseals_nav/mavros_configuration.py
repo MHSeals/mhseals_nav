@@ -4,6 +4,7 @@ Strict, pure startup selection of MAVROS desired message rates.
 MAVROS MessageInterval uses Hz: zero restores the FCU default and -1 disables.
 No request result or observed delivery is inferred by this resolver.
 """
+from types import MappingProxyType
 import math
 from pathlib import Path
 import re
@@ -42,7 +43,45 @@ def validate_rates(entries):
     return result
 
 
-def rates_from_yaml(raw):
+POLICY_FIELDS = {
+    'retry_attempts': 'integer', 'retry_delay': 'nonnegative',
+    'response_timeout': 'positive', 'service_wait': 'positive',
+    'reboot_dedupe_window': 'positive',
+    'rc_window': 'positive', 'rc_min_hz': 'positive', 'rc_min_channels': 'integer',
+    'rc_grace': 'nonnegative', 'rc_timer': 'positive', 'fcu_sysid': 'sysid',
+}
+
+
+def validate_policy_value(key, value):
+    rule = POLICY_FIELDS[key]
+    try:
+        finite = type(value) in (int, float) and math.isfinite(value)
+    except OverflowError:
+        finite = False
+    if (not finite
+            or (rule in ('integer', 'sysid') and type(value) is not int)
+            or (rule == 'sysid' and value > 255)
+            or value < 0 or (rule != 'nonnegative' and value == 0)):
+        raise ValueError('invalid policy: ' + key)
+    return value
+
+
+def validate_setup(params, *, complete=True):
+    """Validate every supplied layer before overrides; no Python policy defaults."""
+    allowed = {'message_rates', *POLICY_FIELDS}
+    if not isinstance(params, dict) or set(params) - allowed or (complete and set(params) != allowed):
+        raise ValueError('invalid or incomplete MAVROS setup parameters')
+    if 'message_rates' in params:
+        validate_rates(params['message_rates'])
+    for key, rule in POLICY_FIELDS.items():
+        if key not in params:
+            continue
+        validate_policy_value(key, params[key])
+    return MappingProxyType({k: tuple(v) if k == 'message_rates' else v
+                             for k, v in params.items()})
+
+
+def parameters_from_yaml(raw):
     """Read only the consumed per-node schema; unsupported settings fail closed."""
     data = yaml.load(raw, Loader=StrictOverlayLoader)
     if not isinstance(data, dict) or set(data) != {'mavros_setup'}:
@@ -51,16 +90,23 @@ def rates_from_yaml(raw):
     if not isinstance(node, dict) or set(node) != {'ros__parameters'}:
         raise ValueError('expected only mavros_setup.ros__parameters')
     params = node['ros__parameters']
-    if not isinstance(params, dict) or set(params) != {'message_rates'}:
-        raise ValueError('expected only message_rates')
-    return validate_rates(params['message_rates'])
+    validate_setup(params, complete=False)
+    return params
+
+
+def rates_from_yaml(raw):
+    return validate_rates(parameters_from_yaml(raw)['message_rates'])
 
 
 def resolve_setup(path, overrides=None):
     """Resolve selected bytes then explicit aliases, validating before construction."""
     if not path:
         raise ValueError('mavros_setup_params_file must select an existing file')
-    rates = dict(rates_from_yaml(Path(path).expanduser().read_text()))
+    params = installed_setup_defaults()
+    selected = parameters_from_yaml(Path(path).expanduser().read_text())
+    params.update(selected)
+    validate_setup(params)
+    rates = dict(validate_rates(params['message_rates']))
     for alias, text in (overrides or {}).items():
         if alias not in ALIASES:
             raise ValueError(f'unknown rate alias: {alias}')
@@ -71,12 +117,15 @@ def resolve_setup(path, overrides=None):
         for message_id in ALIASES[alias]:
             rates[message_id] = validate_rates([f'{message_id}:{text}'])[0][1]
     entries = [f'{message_id}:{hz:g}' for message_id, hz in rates.items()]
-    validate_rates(entries)
-    return {'message_rates': entries}
+    params['message_rates'] = entries
+    validate_setup(params)
+    return params
 
 
 def installed_setup_defaults():
     """Load the same package authority for direct executable startup."""
     from ament_index_python.packages import get_package_share_directory
-    return resolve_setup(Path(get_package_share_directory('mhseals_nav')) /
-                         'config' / 'mavros_setup.yaml')
+    path = Path(get_package_share_directory('mhseals_nav')) / 'config' / 'mavros_setup.yaml'
+    params = parameters_from_yaml(path.read_text())
+    validate_setup(params)
+    return params

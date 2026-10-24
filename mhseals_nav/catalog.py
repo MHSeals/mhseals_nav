@@ -4,12 +4,16 @@ Read-only Nav2 inventory from explicitly selected installed parameter bytes.
 Plugin build contracts are unresolved; no ROS discovery or live authority.
 The existing navigation compiler is the sole validator/lowering implementation.
 """
+from copy import deepcopy
+from functools import partial
 from hashlib import sha256
 
 from mhseals_config.catalog import DescriptorBundle
 import yaml
 
-from .mavros_configuration import rates_from_yaml, resolve_setup, validate_rates
+from .mavros_configuration import (
+    POLICY_FIELDS, parameters_from_yaml, rates_from_yaml, resolve_setup, validate_rates,
+    validate_policy_value, validate_setup)
 from .navigation_config import (LOWERING_INPUTS, mppi_controller, StrictOverlayLoader,
                                 validate_navigation_base, validated_merge_limits)
 
@@ -21,9 +25,12 @@ REGISTRY = {COMPILER: validated_merge_limits, VALIDATOR: validate_navigation_bas
 # Recipe checks compilation only; upstream plugin behavior requires separate evidence.
 REGISTRY[RECIPE] = validated_merge_limits
 MAVROS_REVISION = '79992f4'
-REGISTRY.update({'mavros.validate_rates': validate_rates,
+REGISTRY.update({'mavros.validate_setup': validate_setup,
+                 'mavros.validate_rates': validate_rates,
                  'mavros.resolve_setup': resolve_setup,
                  'mavros.selected-rate-validation': rates_from_yaml})
+REGISTRY.update({'mavros.policy.' + key: partial(validate_policy_value, key)
+                 for key in POLICY_FIELDS})
 
 
 def _pointer(parts):
@@ -187,7 +194,7 @@ def mavros_catalog(raw, *, resource, policy_raw, consumer_versions=None):
         'consumers': [dict(policy['consumer'], id=consumer, version=version,
                            parameters=[pointer], compiler_ref=compiler, inputs=[pointer],
                            outputs=['/mavros/set_message_interval'],
-                           dependencies=['selected-mavros-setup-yaml', 'FCU-target-system-1',
+                           dependencies=['selected-mavros-setup-yaml', 'MAVROS-request-target-external',
                                          'autopilot-component-1', 'connection-and-boot-epoch'])],
         'safety': policy['safety'],
         'evidence': [dict(policy['evidence'], recipe_ref=recipe, consumer=consumer,
@@ -196,8 +203,51 @@ def mavros_catalog(raw, *, resource, policy_raw, consumer_versions=None):
                       'revision': MAVROS_REVISION, 'path': 'launch/odom.launch.py',
                       'line': 70,
                       'consume_site': 'create_mavros_setup_node; reconnect request_rates'}]}
+    leaves = [leaf]
+    params = parameters_from_yaml(raw)
+    for key, rule in POLICY_FIELDS.items():
+        if key not in params:
+            continue
+        item = deepcopy(leaf)
+        path = '/mavros_setup/ros__parameters/' + key
+        family = ('mavros.rc_monitor' if key.startswith('rc_') else
+                  'mavros.connection_identity' if key == 'fcu_sysid' else 'mavros.request_policy')
+        item['canonical_key'] = family + '.' + key
+        item['default_ref'].update(yaml_pointer=path, line=_locations(raw)[path])
+        item['value'].update(type='integer' if rule in ('integer', 'sysid') else 'number',
+                             dimensions=[], units=('system ID' if key == 'fcu_sysid' else 'channels' if key == 'rc_min_channels'
+                                    else 'Hz' if key == 'rc_min_hz' else
+                                    'attempts' if key == 'retry_attempts' else 'seconds'),
+                             constraint_ref='mavros.policy.' + key, validator_ref='mavros.policy.' + key,
+                             inputs=[path])
+        item['authoring'].update(pointer=path)
+        lines = {'retry_attempts': 214, 'retry_delay': 214, 'response_timeout': 205,
+                 'service_wait': 211, 'reboot_dedupe_window': 191, 'rc_window': 259,
+                 'rc_min_hz': 260, 'rc_min_channels': 260, 'rc_grace': 257,
+                 'rc_timer': 273, 'fcu_sysid': 224}
+        if key.startswith('rc_'):
+            outputs = ['rc-rate-diagnostic-log']
+            dependencies = ['selected-mavros-setup-yaml', '/mavros/rc/in',
+                            '/mavros/state', 'monotonic-receive-clock']
+            consume_site = 'check_rc_rate/create_timer; diagnostic only, no mux authority change'
+        elif key == 'fcu_sysid':
+            outputs = ['filtered-SYSTEM_TIME-boot-observations', '/fcu/ekf_status']
+            dependencies = ['selected-mavros-setup-yaml', '/uas1/mavlink_source',
+                            'autopilot-component-1']
+            consume_site = 'receive_mavlink source filter; not MAVROS request target'
+        else:
+            outputs = ['/mavros/set_message_interval']
+            dependencies = ['selected-mavros-setup-yaml', 'MAVROS-request-target-external',
+                            '/mavros/state', 'connection-and-boot-epoch']
+            consume_site = 'startup captured policy; work/call/reboot_seen'
+        item['consumers'][0].update(parameters=[path], inputs=[path],
+                                    outputs=outputs, dependencies=dependencies)
+        item['coverage'][0].update(path='mhseals_nav/mavros_setup.py',
+                                   revision='27fae9069aa839671f25f2f3a08e49713394be70',
+                                   line=lines[key], consume_site=consume_site)
+        leaves.append(item)
     data = {'schema_version': 1, 'owner_package': 'mhseals_nav', 'revision': MAVROS_REVISION,
             'consumer_versions': {consumer: version},
             'default_sources': [{'id': source, 'resource': resource, 'sha256': digest}],
-            'leaves': [leaf]}
+            'leaves': leaves}
     return DescriptorBundle.read(data, {source: raw}, REGISTRY, dict(consumer_versions or {}))

@@ -75,12 +75,11 @@ The shared IMU alias historically controls both attitude IDs; the package raises
 both to 50 Hz following the approved 31=50 Hz attitude sampling decision and
 retains that paired behavior. Other package rates retain the existing requests.
 The target remains FCU system 1/autopilot component 1 by existing default;
-connection identity is a separate future descriptor, not a new YAML setting.
+connection identity is described below as an observed-source filter.
 
 The closure is desired list -> validated alias projection -> setup parameter ->
-existing reconnect/boot worker -> `/mavros/set_message_interval`. No reconnect
-trigger, retry policy, RC monitor threshold, request result handling, or worker
-reset bookkeeping changes here. Dropping an ID creates a later reset obligation;
+existing reconnect/boot worker -> `/mavros/set_message_interval`. The M01b additions below configure policy; reconnect trigger, request result
+handling and worker reset bookkeeping remain unchanged. Dropping an ID creates a later reset obligation;
 it is not evidence that the FCU stopped a stream. Disabling/resetting required
 streams can remove control/health inputs. No concrete startup required-ID policy
 exists here; guarded runtime authority policy remains pending and no diagnostic
@@ -88,6 +87,23 @@ minimum is promoted to a safety floor. The existing `LiveParams` setter remains
 legacy/unmanaged. Its permissive parser is not an alternate startup validator.
 Evidence is **requested/unverified**, including accepted ACKs: these offline
 construction tests establish propagation, not request delivery or behavior.
+
+M01b adds `mavros.request_policy.*` from the same selected YAML: positive integer
+`retry_attempts`, nonnegative seconds `retry_delay`, and positive seconds
+`response_timeout`, `service_wait`, `reboot_dedupe_window`. Every selected layer
+is validated before explicit overrides; final ROS values are validated before
+clients/subscriptions/workers. Startup policy is immutable and setters require
+restart through LiveParams. ACK/request outcome remains pending/unverified;
+M01c still must repair partial failures, sent bookkeeping and reboot dedupe.
+
+`mavros.rc_monitor.*` now configures diagnostic window/timer (positive seconds),
+grace (nonnegative seconds), minimum rate (positive Hz), and channel count
+(positive integer). These thresholds do not change mux authority timeout or
+create a control safety floor. `mavros.connection_identity.fcu_sysid` (integer
+1..255) filters received autopilot SYSTEM_TIME and EKF observations only. It does
+not configure or guarantee MAVROS's global request target. Both families are
+captured at startup and refuse changed live setters. Catalog defaults reference
+selected YAML bytes; no diagnostic behavior or ACK is behavior verification.
 
 ## Lidar startup layers
 
@@ -152,3 +168,12 @@ or complete Nav2/EKF/TF fan-out is rewritten. Full-stack shared-frame migration
 remains M06; a standalone custom frame requires a separately coherent external
 TF/downstream setup. These tests prove requested node inputs only, not driver
 startup, scan delivery, calibration accuracy, TF behavior or live reconfiguration.
+
+MAVROS startup always validates complete installed `config/mavros_setup.yaml`
+before applying a selected partial file, then explicit aliases. Rate-only files
+remain supported; a supplied rates sequence replaces the sequence in full.
+Policy-only files inherit rates. Missing selected files still refuse. Direct
+startup declares that same validated baseline before final ROS overrides and
+validates the resulting complete map before resources. Arbitrary ROS argument
+files parsed by ROS are not claimed as independently inspected raw layers;
+the supported selected-file resolver validates raw bytes before precedence.
