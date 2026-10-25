@@ -30,6 +30,30 @@ def test_gates_pair_nearest_markers_and_face_away_from_the_boat():
     assert [g[:2] for g in home] == [(-2.5, 0)] and abs(abs(home[0][2]) - math.pi) < 1e-9
 
 
+def test_the_colour_order_sets_a_gate_s_way_in():
+    red, green = [(10, 1)], [(10, -1)]  # red to port heading +x
+    for origin in ((0, 0, 0), (20, 0, math.pi)):
+        assert geometry.gate_midpoints(red, green, origin, red_side='port')[0][2] == 0
+        starboard = geometry.gate_midpoints(red, green, origin, red_side='starboard')[0]
+        assert abs(starboard[2]) == pytest.approx(math.pi)
+    assert abs(geometry.gate_midpoints(red, green, (20, 0, 0))[0][2]) == pytest.approx(math.pi)
+    # Through with red to starboard (green to port) is the wrong way: never a crossing.
+    gate = geometry.gate_midpoints(red, green, (0, 0, 0), red_side='starboard')[0]
+    assert not geometry.crossed(gate, (12, 0, 0), previous=(8, 0, 0))
+    assert geometry.crossed(gate, (8, 0, math.pi), previous=(12, 0, math.pi))
+
+
+@pytest.mark.parametrize('red_side', ['port', 'starboard'])
+def test_the_channel_enters_each_gate_by_its_colour_order(red_side):
+    world = World('nav_channel', dict(params('nav_channel'), red_side=red_side, gates=1))
+    world.state['objects'] = gate(7, 0, 3)  # red at +y: to port heading +x
+    assert world.run() == 'SUCCESS' and world.names() == ['gate_cleared']
+    way = world.goals[0].route[-1]
+    assert math.cos(way[2]) == pytest.approx(1 if red_side == 'port' else -1)
+    with pytest.raises(ValueError):
+        World('nav_channel', dict(params('nav_channel'), red_side='right'))
+
+
 def test_next_gate_is_ahead_and_not_cleared():
     gates = [(5, 0, 0), (12, 1, 0), (-4, 0, 0)]
     assert geometry.next_gate(gates, (0, 0, 0), []) == (5, 0, 0)
@@ -92,6 +116,8 @@ class Goal:
         left = self.ticks - (self.world.get('tick', 0) - self.sent)
         if left <= 1 and not self.cancelled and (self.arrives or self.status == 'SUCCEEDED'):
             self.world['pose'] = self.route[-1]
+        elif left == 2 and len(self.route) > 1 and not self.cancelled:
+            self.world['pose'] = self.route[0]  # on the way, at its first pose
         return left <= 0 or self.cancelled
 
     def cancel(self):
@@ -102,18 +128,35 @@ class World:
     """Ticks a task tree with a fake Nav2 and scripted object sightings."""
 
     def __init__(self, task, params):
-        self.state = dict(objects=[], pose=(0.0, 0.0, 0.0))
-        self.events, self.goals = [], []
-        self.tree = py_trees.trees.BehaviourTree(TREES[task](params))
-        self.tree.setup(navigator=self, report=lambda event, **details: self.events.append(
-            (event, details)))
+        py_trees.blackboard.Blackboard.clear()  # one run per process, as for real
+        self.state = dict(objects=[], pose=(0.0, 0.0, 0.0), tracks=[])
+        self.events, self.goals, self.preempted = [], [], None
+        self.use(TREES[task](params))
         self.board = py_trees.blackboard.Client(name='world')
         for key in ('objects', 'tracks', 'pose', 'now', 'home', 'fov', 'coverage'):
             self.board.register_key(key=key, access=py_trees.common.Access.WRITE)
         self.board.home = self.board.coverage = None
         self.board.tracks, self.board.fov = [], (1.9, 20.0)
 
+    def use(self, root):
+        self.tree = py_trees.trees.BehaviourTree(root)
+        self.tree.setup(navigator=self, preempt=self.preempt,
+                        report=lambda event, **details: self.events.append((event, details)))
+
+    def hold(self):
+        self.holds = getattr(self, 'holds', 0) + 1
+
+    def preempt(self, why):
+        """As the runner does: no goal goes out after this, and the run ends."""
+        self.preempted = why
+
+    @property
+    def closed(self):
+        return bool(self.preempted)
+
     def send(self, route, precise=False, quiet=False, why=''):
+        if self.preempted:
+            return None
         self.goals.append(Goal(self.state, route, precise))
         return self.goals[-1]
 
@@ -125,10 +168,13 @@ class World:
             self.board.objects, self.board.pose, self.board.now = (
                 self.state['objects'], self.state['pose'], tick / 10)
             self.board.tracks = [Track(label, x, y, 1.0, None, True, False, '')
-                                 for label, x, y in self.state['objects']]
+                                 for label, x, y in self.state['objects']] + self.state['tracks']
             if self.board.home is None:
                 self.board.home = self.state['pose']
             self.tree.tick()
+            if self.preempted:
+                self.tree.root.stop(py_trees.common.Status.INVALID)
+                return 'PREEMPTED'
             if self.tree.root.status in (py_trees.common.Status.SUCCESS,
                                          py_trees.common.Status.FAILURE):
                 return self.tree.root.status.name
@@ -166,6 +212,7 @@ def test_waiting_holds_station_against_drift_then_gives_up():
     assert world.goals and all(goal.route[-1][:2] == pytest.approx((0, 0.05))
                                for goal in world.goals)  # back to where it began waiting
     assert abs(world.state['pose'][1]) < 2.0
+    assert world.holds > 0  # zero velocity between re-goals, not free drift
 
 
 def test_nav_channel_crosses_both_gates():
@@ -215,7 +262,7 @@ def test_docking_skips_the_occupied_bay():
 
 
 def test_speed_challenge_circles_the_mark_and_counts_spills_past_the_gate():
-    world = World('speed_challenge', params('speed_challenge'))
+    world = World('speed_challenge', dict(params('speed_challenge'), approach=[0, 0, 0]))
     start = gate(5, 0, 2.5, 'red_buoy', 'green_buoy') + [('black_buoy', 2, 3)]
     world.state['objects'] = list(start)
 
@@ -233,6 +280,7 @@ def test_speed_challenge_circles_the_mark_and_counts_spills_past_the_gate():
     assert all(math.dist(p[:2], (20, 0)) == pytest.approx(2.5) for p in lap[:8])
     assert lap[-1][0] < 5 and abs(abs(lap[-1][2]) - math.pi) < 1e-9
     assert world.goals[-1].route is lap
+    assert world.goals[0].route == [(0, 0, 0)]  # its approach
 
 
 def test_return_home_finds_the_black_gate_by_home():
@@ -426,9 +474,10 @@ def test_commissioning_nav_failure_prevents_completion(task, goal_index):
 
     def abort(tick, world):
         if len(world.goals) > goal_index:
-            world.goals[goal_index].status = 'CANCELED'  # not retried
+            world.goals[goal_index].status = 'CANCELED'  # not the task's: an override
 
-    assert world.run(script=abort) == 'FAILURE'
+    assert world.run(script=abort) == 'PREEMPTED'
+    assert len(world.goals) == goal_index + 1
     completion = 'pair_returned' if task == 'pair_test' else 'returned_home'
     assert completion not in world.names()
 
@@ -528,8 +577,20 @@ def test_berth_counts_when_nav2_gives_up_inside_the_bay_and_keeps_station():
     assert world.run(script=stubborn) == 'SUCCESS'
     assert world.names() == ['docked', 'undocked']
     berth = next(goal.route[-1] for goal in world.goals if goal.precise)
-    assert any(goal.route == [pytest.approx(berth)] and not goal.precise
-               for goal in world.goals)  # drove back in while holding
+    back = [goal for goal in world.goals if goal.route == [pytest.approx(berth)]]
+    assert len(back) >= 2 and all(goal.precise for goal in back)  # drove back in, precisely
+    assert world.holds > 0  # and otherwise held zero velocity
+
+
+def test_the_dock_hold_re_drives_well_outside_the_precise_goal_tolerance():
+    """Arriving within the checker's tolerance must leave drift room before a re-goal."""
+    import yaml
+    from pathlib import Path
+    nav2 = yaml.safe_load((Path(__file__).parents[1] / 'config/nav2_params.yaml').read_text())
+    checker = nav2['controller_server']['ros__parameters']['precise_goal_checker']
+    docking = params('docking')
+    assert docking['hold_precise']
+    assert docking['hold_redrive'] - checker['xy_goal_tolerance'] >= 0.3 - 1e-9
 
 
 def test_spin_report_turns_one_quarter_goal_at_a_time():
@@ -550,7 +611,7 @@ def test_a_task_approach_is_its_own_and_does_not_leak_to_the_next():
     settings['docking'].update(approach=[10.0, -5.0, 0.0], search={'enable': dict(
         priors=False, scan=False, next_view=False, sweep=False)})  # nothing there: skipped
     world = World('mission', settings)
-    speed = gate(3, 11, 2.5, 'red_buoy', 'green_buoy') + [('blue_buoy', 19, 11)]
+    speed = gate(20, 11, 2.5, 'red_buoy', 'green_buoy') + [('blue_buoy', 36, 11)]
     world.state['objects'] = gate(7, 0, 3) + gate(13, 0, 3) + speed
     world.run(ticks=1500)
     assert 'speed_started' in world.names()  # its gate was not filtered by the dock's area
@@ -567,3 +628,174 @@ def test_recognised_task_is_approached_without_a_layout():
     world.board.register_key(key='view', access=py_trees.common.Access.READ)
     assert world.run(ticks=2) == 'SUCCESS'
     assert world.board.view == [pytest.approx((12.0, -14.0, -math.pi / 2))]
+
+
+def test_a_replanned_gate_route_never_turns_back_to_a_passed_lead_in():
+    world = World('nav_channel', params('nav_channel'))
+    world.state.update(pose=(6.5, 0.0, 0.0), objects=gate(7, 0, 3) + gate(13, 0, 3))
+    world.run(ticks=1)
+    assert world.goals[0].route[0][:2] == pytest.approx((8.1, 0))  # not back to 5.5
+
+
+def test_conditions_gate_precise_tasks_and_catch_a_weak_thruster():
+    from mhseals_nav.tasks.conditions import Conditions
+    c = Conditions()
+    assert c.precise() is None  # nothing known: never blocks
+    c.fix = 5
+    assert c.precise() is None  # float: dock from perception
+    c.fix = 4
+    assert 'GPS fix 4' in c.precise()
+    c = Conditions(dict(float_policy='skip'))
+    c.fix = 5
+    assert c.precise()
+    c = Conditions()
+    for t in range(12):
+        c.drift(0.5, float(t))
+    assert 'drift' in c.precise()
+    c.drift(0.1, 12.0)
+    assert c.precise() is None
+    for t in range(7):  # off the command while saturated
+        c.tracking((0.4, 0.0), (0.1, 0.0), (1.0, 0.0, 0.2), float(t))
+    assert c.thrusters()
+    c.tracking((0.4, 0.0), (0.1, 0.0), (0.5, 0.0, 0.2), 8.0)  # not saturated: just slow
+    assert c.thrusters() is None
+
+
+def test_mission_skips_docking_without_rtk_and_aborts_a_task_on_weak_thrusters():
+    from mhseals_nav.tasks.conditions import Conditions
+    settings = dict(tasks=['nav_channel', 'docking', 'return_home'])
+    for name in settings['tasks']:
+        settings[name] = params(name)
+    world = World('mission', settings)
+    world.board.register_key(key='conditions', access=py_trees.common.Access.WRITE)
+    world.board.conditions = conditions = Conditions()
+    conditions.fix = 3
+    world.state['objects'] = gate(7, 0, 3) + gate(13, 0, 3) + [
+        ('blue_square', 10, -5), ('black_buoy', -2.5, 1.6), ('black_buoy', -2.5, -1.6)]
+    assert world.run(ticks=1500) == 'SUCCESS'
+    assert 'docked' not in world.names()
+    reasons = [d['reason'] for e, d in world.events if e == 'decision']
+    assert 'no-go: GPS fix 3 < 6' in reasons
+
+    world = World('mission', settings)
+    world.board.register_key(key='conditions', access=py_trees.common.Access.WRITE)
+    world.board.conditions = conditions = Conditions()
+    world.state['objects'] = gate(7, 0, 3) + gate(13, 0, 3)
+
+    def weaken(tick, world):
+        conditions.weak_s = 6.0 if tick > 0 else 0.0
+
+    assert world.run(ticks=60, script=weaken) == 'FAILURE'  # the channel is mandatory
+    assert 'no-go: thrusters saturate, velocity off' in [
+        d['reason'] for e, d in world.events if e == 'decision']
+    assert world.goals and all(goal.cancelled for goal in world.goals)  # stopped at once
+    assert 'gate_cleared' not in world.names()
+
+
+def mission_retrying_the_channel():
+    settings = dict(tasks=['nav_channel', 'return_home'])
+    for name in settings['tasks']:
+        settings[name] = params(name)
+    settings['nav_channel']['attempts'] = 2
+    world = World('mission', settings)
+    world.state['objects'] = gate(7, 0, 3) + gate(13, 0, 3)
+    return world
+
+
+def searching(*strategies, tracks=()):
+    """A search with only ``strategies`` enabled, the next one ready to carry on."""
+    from mhseals_nav.tasks import search
+    world = World('nav_channel', params('nav_channel'))
+    world.use(search.search('find', ('red_pole_buoy',), search.load_config({'enable': {
+        key: key in strategies for key in ('priors', 'scan', 'next_view', 'sweep')}})))
+    world.state['tracks'] = list(tracks)
+    return world
+
+
+def reporting_a_spin():
+    from mhseals_nav.tasks.behaviours import ReportCount
+    world = World('nav_channel', params('nav_channel'))
+    world.board.register_key(key='count', access=py_trees.common.Access.WRITE)
+    world.board.count = 2
+    world.use(ReportCount('report', 'count', 'species_count', spin=True))
+    return world
+
+
+def holding_station():
+    from mhseals_nav.tasks.behaviours import Hold
+    world = World('docking', params('docking'))
+    world.use(Hold('hold', 30.0, station=0.5))
+    world.state['pose'] = (0.0, 0.0, 0.0)
+
+    def drift(tick, world):
+        if not world.goals:
+            x, y, yaw = world.state['pose']
+            world.state['pose'] = (x, y + 0.1, yaw)
+    return world, drift
+
+
+@pytest.mark.parametrize('scenario', [
+    lambda: World('docking', dict(params('docking'), approach=[12.0, -14.0, -1.57])),
+    mission_retrying_the_channel,
+    lambda: searching('priors', 'scan', tracks=[
+        Track('red_pole_buoy', 20.0, 5.0, 0.3, None, True, True, 'p')]),
+    lambda: searching('scan', 'next_view'),
+    lambda: searching('next_view', 'sweep'),
+    reporting_a_spin,
+    holding_station,
+], ids=['approach', 'attempts', 'priors', 'scan', 'next_view', 'report_count', 'keep_station'])
+def test_a_goal_cancelled_outside_the_task_preempts_it(scenario):
+    """A CANCELED the task never asked for is an override (the TUI's revoke): nothing
+    carries on, retries, or sends another goal."""
+    world, script = scenario(), None
+    if isinstance(world, tuple):
+        world, script = world
+
+    def revoke(tick, world):
+        if script:
+            script(tick, world)
+        if world.goals:
+            world.goals[0].status = 'CANCELED'
+
+    assert world.run(script=revoke) == 'PREEMPTED'
+    assert world.preempted and len(world.goals) == 1
+    assert 'stage_failed' not in world.names()
+
+
+def replacing_driver(refuse):
+    """A Driver on a fake Nav2; ``refuse`` (a one-item list) rejects the goals sent."""
+    from types import SimpleNamespace
+    from mhseals_nav.tasks.behaviours import Hold
+    goals = []
+
+    def send(route, precise=False, quiet=False, why=''):
+        goal = SimpleNamespace(route=route, done=refuse[0], cancelled=False,
+                               status='REJECTED' if refuse[0] else None)
+        goal.cancel = lambda: setattr(goal, 'cancelled', True)
+        goals.append(goal)
+        return goal
+
+    driver = Hold('drive', 10.0)  # any Driver
+    driver.setup(navigator=SimpleNamespace(send=send), report=None)
+    driver.board = SimpleNamespace(now=0.0, pose=(0.0, 0.0, 0.0))
+    driver.initialise()
+    driver.drive([(0, 0, 0), (5, 0, 0)])
+    assert driver.driving() == 'RUNNING' and len(goals) == 1
+    return driver, goals
+
+
+def test_a_replaced_goal_is_cancelled_when_its_replacement_is_rejected():
+    refuse = [False]
+    driver, goals = replacing_driver(refuse)
+    refuse[0] = True  # Nav2 refuses the new route on every resend
+    driver.drive([(0, 0, 0), (9, 0, 0)])
+    assert driver.driving() == 'REJECTED' and len(goals) > 2
+    assert goals[0].cancelled  # the old route does not drive on alone
+
+
+def test_a_replaced_goal_is_cancelled_when_driving_stops_mid_handover():
+    driver, goals = replacing_driver([False])
+    driver.drive([(0, 0, 0), (9, 0, 0)])  # same action: the running goal is not cancelled
+    assert len(goals) == 2 and not goals[0].cancelled
+    driver.stop_driving()  # an override while the replacement is in flight
+    assert goals[0].cancelled and goals[1].cancelled

@@ -38,6 +38,7 @@ class Leaf(py_trees.behaviour.Behaviour):
 
     def setup(self, **kwargs):
         self.navigator, self.report = kwargs.get('navigator'), kwargs.get('report')
+        self.preempt = kwargs.get('preempt')  # the runner's: end the task, never resume
 
     def decide(self, kind, reason, **details):
         """Publish a decision: a short reason the operator reads in the TUI log."""
@@ -61,13 +62,14 @@ class Driver(Leaf):
     for the cancelled goal to finish, and a refused goal is sent again. Call
     ``driving()`` every tick: RUNNING while a goal is on, else the last goal's end
     (SUCCEEDED, ABORTED, ...), or None when nothing was sent. Any end of the leaf
-    cancels its goal.
+    cancels its goal. A goal cancelled by anyone but the task preempts the run.
     """
 
     RETRIES = 30  # sends of one route: a goal just cancelled elsewhere can take a moment
 
     def initialise(self):
         self.goal = self.old = self.queued = self.outcome = self.anchor = None
+        self.superseded = []
 
     def drive(self, route, precise=False, why=''):
         if not route or self.navigator is None:
@@ -79,15 +81,25 @@ class Driver(Leaf):
         # the boat; the other action is refused until the running goal is cancelled.
         preempt = (self.goal is not None and not self.goal.done and q is not None
                    and action(q['route'], q['precise']) == action(route, precise))
-        if self.goal is not None and not self.goal.done and not preempt:
-            self.goal.cancel()
-            self.old = self.goal
+        if self.goal is not None and not self.goal.done:
+            if preempt:  # it drives on until Nav2 takes the replacement: kept to cancel
+                self.superseded.append(self.goal)
+            else:
+                self.goal.cancel()
+                self.old = self.goal
         self.goal, self.outcome = None, None
         self.queued = dict(route=list(route), precise=precise, why=why, tries=0)
         self.driving()
 
+    def drop_superseded(self):
+        for goal in self.superseded:
+            if not goal.done:
+                goal.cancel()
+        self.superseded = []
+
     def stop_driving(self):
         self.queued = None
+        self.drop_superseded()
         if self.goal is not None and not self.goal.done:
             self.goal.cancel()
             self.old = self.goal
@@ -99,12 +111,14 @@ class Driver(Leaf):
                 return 'RUNNING'
             self.old = None
         now = self.board.now
+        self.superseded = [goal for goal in self.superseded if not goal.done]
         if self.queued is not None and self.goal is None:
             q = self.queued
             self.goal = self.navigator.send(q['route'], precise=q['precise'],
                                             quiet=q['tries'] > 0, why=q['why'])
             q['tries'], q['sent'] = q['tries'] + 1, now
             if self.goal is None:
+                self.drop_superseded()
                 self.queued, self.outcome = None, 'REJECTED'
                 return self.outcome
         if self.goal is None:
@@ -119,19 +133,35 @@ class Driver(Leaf):
         if refused and q is not None and q['tries'] < self.RETRIES:
             self.goal = None
             return self.driving()
+        if refused:  # the replacement never took over: stop the old route
+            self.drop_superseded()
+        if (status == 'CANCELED' and not getattr(self.goal, 'cancel_requested', False)
+                and self.preempt is not None):
+            # Not the task's cancel: a human (the TUI revokes before the authority
+            # record changes). Treat it as the override itself.
+            self.preempt('goal cancelled outside the task')
         self.goal, self.queued, self.outcome = None, None, status
         return status
 
-    def keep_station(self, hold):
-        """Hold the pose this was first called at: drive back once ``hold`` metres off."""
+    def keep_station(self, hold, precise=False):
+        """Hold the pose this was first called at: drive back once ``hold`` metres off.
+
+        ``precise`` drives back on the tight goal checker, so it ends well inside
+        ``hold`` and the next drift has room before another re-goal.
+        """
         pose = self.board.pose
         if pose is None:
             return
         if self.anchor is None:
             self.anchor = tuple(pose)
-        if (self.driving() != 'RUNNING'
-                and math.dist(pose[:2], self.anchor[:2]) > hold):
-            self.drive([self.anchor], why='hold station')
+        if self.driving() == 'RUNNING':
+            return
+        if math.dist(pose[:2], self.anchor[:2]) > hold:
+            self.drive([self.anchor], precise, why='hold station')
+        elif hasattr(self.navigator, 'hold'):
+            # No command for 0.5 s zeroes the thrusters and the boat drifts freely; a
+            # zero velocity is held against the current by the velocity controller.
+            self.navigator.hold()
 
     def terminate(self, new_status):
         self.stop_driving()
@@ -370,14 +400,22 @@ class GateRun(Driver):
     cleared when the hull crosses its line. Nav2 giving up is retried ``retries``
     times. With no gate ahead the camera sweeps the unexplored side, then the boat
     drives ``step`` metre legs up to ``search`` metres. ``near``/``radius`` keep only
-    gates within ``radius`` of a blackboard point (the black return gate by home).
+    gates within ``radius`` of a blackboard point (the black return gate by home);
+    gates listed in the ``exclude`` keys (other tasks' cleared gates) are skipped, and
+    with ``toward`` (a label) each gate is crossed toward the nearest such object.
+    ``red_side`` (port, starboard) fixes the way through each gate by its colour
+    order, so a gate crossed the wrong way never counts; ``any`` takes either.
     The cleared gates go to ``key``; each is reported as ``gate_cleared``.
     """
 
     def __init__(self, name, key, red, green, gates=None, search=10.0, step=5.0,
                  max_width=8.0, min_width=1.0, near=None, radius=None, lookahead=3,
-                 replan=0.7, retries=2):
-        super().__init__(name, reads=(near,) if near else (), writes=(key,))
+                 replan=0.7, retries=2, exclude=(), toward=None, red_side='any'):
+        super().__init__(name, reads=((near,) if near else ()) + tuple(exclude),
+                         writes=(key,))
+        if red_side not in ('port', 'starboard', 'any'):
+            raise ValueError(f'red_side must be port, starboard or any, not {red_side!r}')
+        self.exclude, self.toward, self.red_side = tuple(exclude), toward, red_side
         self.key, self.red, self.green, self.limit = key, red, green, gates
         self.search, self.step, self.max_width, self.min_width = search, step, max_width, min_width
         self.near, self.radius, self.lookahead = near, radius, lookahead
@@ -386,18 +424,27 @@ class GateRun(Driver):
     def initialise(self):
         super().initialise()
         self.cleared, self.planned, self.failures = [], [], 0
-        self.searched, self.looks, self.last = 0.0, None, None
+        self.searched, self.looks, self.last, self.approached = 0.0, None, None, set()
 
     def visible_gates(self):
         reds = self.labelled(self.red)
         greens = reds if self.red == self.green else self.labelled(self.green)
         gates = geometry.gate_midpoints(reds, greens, self.board.pose, self.max_width,
-                                        self.min_width)
+                                        self.min_width, self.red_side)
         if self.near and self.board.exists(self.near):
             centre = self.board.get(self.near)
             if isinstance(centre, list):  # a one-pose route, such as the task's approach
                 centre = centre[0]
             gates = [g for g in gates if centre and math.dist(g[:2], centre[:2]) <= self.radius]
+        # Gates another task already passed are not this task's (red/green look alike).
+        done = [g for key in self.exclude if self.board.exists(key)
+                for g in self.board.get(key) or []]
+        gates = [g for g in gates if all(math.dist(g[:2], d[:2]) > 2.0 for d in done)]
+        marks = self.labelled(self.toward) if self.toward else []
+        if marks:  # crossed toward the mark, whichever side the boat comes from
+            gates = [g if math.cos(g[2] - geometry.heading(g, min(
+                marks, key=lambda m: math.dist(m, g[:2])))) >= 0 else
+                (g[0], g[1], math.atan2(-math.sin(g[2]), -math.cos(g[2]))) for g in gates]
         return gates
 
     def plan(self):
@@ -411,6 +458,8 @@ class GateRun(Driver):
         for gate in self.planned:
             seen = min(gates, key=lambda g: math.dist(g[:2], gate[:2]), default=None)
             if seen is not None and self.replan < math.dist(seen[:2], gate[:2]) <= 2.0:
+                if gate[:2] in self.approached:
+                    self.approached.add(seen[:2])
                 gate, changed = seen, True
             plan.append(gate)
         room = self.lookahead if self.limit is None else self.limit - len(self.cleared)
@@ -433,8 +482,12 @@ class GateRun(Driver):
         if pose is None:
             return Status.RUNNING
         last, self.last = self.last or pose, pose
+        for gate in self.planned:  # a crossing counts only from the near side of the line
+            if geometry.along(gate, pose) < 0:
+                self.approached.add(gate[:2])
         for gate in self.planned:
-            if gate not in self.cleared and geometry.crossed(gate, pose, last):
+            if (gate not in self.cleared and gate[:2] in self.approached
+                    and geometry.crossed(gate, pose, last)):
                 self.cleared.append(gate)
                 self.board.set(self.key, list(self.cleared), overwrite=True)
                 self.report('gate_cleared', gate=len(self.cleared),
@@ -449,11 +502,14 @@ class GateRun(Driver):
                 self.decide('execute', f'{len(chain)} gate(s) ahead: through the middle')
             self.planned, self.looks, self.searched = chain, None, 0.0
             route = [pose for gate in chain for pose in geometry.through(gate)]
+            if geometry.lined_up(chain[0], pose):  # past the lead-in: never turn back to it
+                route = route[1:]
             self.drive(route, why=f'between gate {len(self.cleared) + 1} markers')
         state = self.driving()
         if state == 'RUNNING':
             return Status.RUNNING
-        if self.planned and state not in (None, 'SUCCEEDED'):
+        if self.planned and state is not None:  # ended, or arrived short of a gate
+            state = 'SHORT' if state == 'SUCCEEDED' else state
             self.failures += 1
             if self.failures > self.retries or state == 'CANCELED':
                 self.feedback_message = f'gate {len(self.cleared) + 1}: {state}'
@@ -480,8 +536,9 @@ class GateRun(Driver):
             self.decide('search', 'no gate ahead: looking around')
             self.looks = 2 if coverage is not None else geometry.look_around(
                 (*pose[:2], direction))
-        if coverage is not None and self.looks:
+        if coverage is not None and self.looks and self.searched < self.search:
             self.looks -= 1
+            self.searched += self.step  # a look drives a leg too
             bearing = coverage.bearing_gaps(pose, self.board.fov, math.radians(60), direction)
             if bearing is not None:
                 self.drive([(*geometry.forward((*pose[:2], bearing), self.step)[:2], bearing)],
@@ -629,13 +686,14 @@ class PlanBay(Leaf):
 class Hold(Driver):
     """RUNNING for ``seconds`` of ROS time, then SUCCESS; with ``station``, keep station.
 
-    Nav2 stops steering once a goal is reached, so wind would carry a berthed boat
-    out: beyond ``station`` metres it drives back to where the hold began.
+    Nav2 stops steering once a goal is reached, so the boat is commanded to zero
+    velocity, which the velocity controller holds against the current; should it still
+    drift ``station`` metres off, it drives back to where the hold began.
     """
 
-    def __init__(self, name, seconds, station=None):
+    def __init__(self, name, seconds, station=None, precise=False):
         super().__init__(name)
-        self.seconds, self.station = seconds, station
+        self.seconds, self.station, self.precise = seconds, station, precise
 
     def initialise(self):
         super().initialise()
@@ -647,7 +705,7 @@ class Hold(Driver):
         if self.board.now >= self.until:
             return Status.SUCCESS
         if self.station is not None:
-            self.keep_station(self.station)
+            self.keep_station(self.station, self.precise)
         return Status.RUNNING
 
 
@@ -787,4 +845,23 @@ class PlanHypothesis(Leaf):
         view = (x - self.standoff * math.cos(yaw), y - self.standoff * math.sin(yaw), yaw)
         self.board.set(self.key, [view], overwrite=True)
         self.decide('recognise', f'{self.kind} seen at ({x:.0f}, {y:.0f}): heading there')
+        return Status.SUCCESS
+
+
+class PlanView(Leaf):
+    """Write a view of the nearest ``label``, ``standoff`` m off on the boat's side, to ``key``."""
+
+    def __init__(self, name, key, label, standoff=8.0):
+        super().__init__(name, writes=(key,))
+        self.key, self.label, self.standoff = key, label, standoff
+
+    def update(self):
+        pose, targets = self.board.pose, self.labelled(self.label)
+        if pose is None or not targets:
+            return Status.FAILURE
+        target = min(targets, key=lambda t: math.dist(t, pose[:2]))
+        away = geometry.heading(target, pose)
+        point = (target[0] + self.standoff * math.cos(away),
+                 target[1] + self.standoff * math.sin(away))
+        self.board.set(self.key, [(*point, geometry.heading(point, target))], overwrite=True)
         return Status.SUCCESS

@@ -1,22 +1,25 @@
 """run_task: tick one task tree on ROS time and report what it does.
 
 Interface the test suite scores and the TUI shows (all reliable, transient local):
-  /task/events      std_msgs/String JSON, one per event: {task, event, time, elapsed, ...};
-                    ``decision`` events carry {kind, reason} for the operator's log
+  /task/events      std_msgs/String JSON, mhseals.task_events/1, one per event: {schema,
+                    task, event, time, elapsed, ...}; ``decision`` events carry {kind,
+                    reason} for the operator's log
   /task/status      std_msgs/String JSON, mhseals.mission_status/1: {task, status, elapsed,
                     tip, stage, phase, behaviour, goal, stages, remaining, recent}; on change
                     (at most 5 Hz) and at 1 Hz
   /task/hypotheses  std_msgs/String JSON, mhseals.task_hypotheses/1 (tasks/recognition.py)
-  exit code         0 succeeded, 1 failed, 2 timed out, 3 stopped by a human override
+  exit code         0 succeeded, 1 failed, 2 timed out, 3 stopped by a human override,
+                    4 refused: a human had control when it was started
 
-A human override (rc, keyboard, hold) ends the task at once, cancelling its Nav2 goal; it
-never resumes by itself. Before the task starts, a human owner only delays the start.
+A human override (rc, keyboard, hold) ends the task at once, cancelling its Nav2 goals; it
+never resumes by itself. Started while a human has control, the task refuses to start.
 """
 
 import argparse
 import json
 import math
 import sys
+import time
 from pathlib import Path
 
 import py_trees
@@ -27,7 +30,9 @@ from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
 from rclpy.signals import SignalHandlerOptions
 from rclpy.time import Time
 import yaml
-from geometry_msgs.msg import PoseStamped
+from geometry_msgs.msg import PoseStamped, Twist, Vector3Stamped
+from mavros_msgs.msg import GPSRAW
+from nav_msgs.msg import Odometry
 from nav2_msgs.action import NavigateThroughPoses, NavigateToPose
 from action_msgs.msg import GoalStatus
 from std_msgs.msg import String
@@ -36,7 +41,8 @@ from vision_msgs.msg import Detection3DArray
 
 from diagnostic_msgs.msg import DiagnosticArray
 
-from mhseals_nav.tasks import tracks
+from mhseals_nav.tasks import load_config, tracks
+from mhseals_nav.tasks.conditions import Conditions, speed as conditions_speed
 from mhseals_nav.tasks.trees import KINDS, TREES
 
 try:  # perception v2 messages (pv2-track); without them only /objects/map is read
@@ -47,6 +53,7 @@ from mhseals_nav.tasks.search import Coverage, load_config as load_search
 from mhseals_nav.tasks.recognition import Recogniser
 
 AUTHORITY_TOPIC = '/mhseals_testing/authority'
+EVENTS_SCHEMA = 'mhseals.task_events/1'  # every /task/events message (test/fixtures)
 
 
 HUMAN_OWNERS = ('rc', 'keyboard', 'hold')
@@ -66,14 +73,14 @@ def claim_suspended(record):
         return False
 
 
-EXIT_CODES = {'SUCCESS': 0, 'FAILURE': 1, 'TIMEOUT': 2, 'PREEMPTED': 3}
+EXIT_CODES = {'SUCCESS': 0, 'FAILURE': 1, 'TIMEOUT': 2, 'PREEMPTED': 3, 'REFUSED': 4}
 
 
 class Goal:
     """One Nav2 goal, polled without blocking."""
 
     def __init__(self, request):
-        self.request, self.handle, self.result = request, None, None
+        self.request, self.handle, self.result, self.cancelling = request, None, None, None
         self.cancel_requested = False
         request.add_done_callback(self._accepted)
 
@@ -82,7 +89,15 @@ class Goal:
         if self.handle.accepted:
             self.result = self.handle.get_result_async()
             if self.cancel_requested:  # cancelled while the request was in flight
-                self.handle.cancel_goal_async()
+                self.cancelling = self.handle.cancel_goal_async()
+
+    @property
+    def settled(self):
+        """Nav2 can no longer drive it: rejected, ended, or its cancel acknowledged."""
+        if self.handle is None:
+            return False
+        return (not self.handle.accepted or self.result.done()
+                or (self.cancelling is not None and self.cancelling.done()))
 
     @property
     def done(self):
@@ -99,16 +114,23 @@ class Goal:
 
     def cancel(self):
         self.cancel_requested = True
-        if self.handle is not None and self.handle.accepted and not self.done:
-            self.handle.cancel_goal_async()
+        if (self.handle is not None and self.handle.accepted and not self.done
+                and self.cancelling is None):
+            self.cancelling = self.handle.cancel_goal_async()
 
 
 class Navigator:
-    """Sends routes of (x, y, yaw) map poses to Nav2 without blocking the tick."""
+    """Sends routes of (x, y, yaw) map poses to Nav2 without blocking the tick.
 
-    def __init__(self, node, frame='map'):
+    Every goal sent stays tracked until Nav2 can no longer drive it, so ``close``
+    can cancel them all, including one whose request is still in flight.
+    """
+
+    def __init__(self, node, frame='map', hold_topic='/cmd_vel_nav'):
         from ament_index_python.packages import get_package_share_directory
         self.node, self.frame, self.report, self.last = node, frame, None, None
+        self.goals, self.closed = [], False
+        self.zero = node.create_publisher(Twist, hold_topic, 1)
         self.to_pose = ActionClient(node, NavigateToPose, 'navigate_to_pose')
         self.through = ActionClient(node, NavigateThroughPoses, 'navigate_through_poses')
         # Docking ends on the tight goal checker (behavior_trees/nav_precise.xml).
@@ -123,11 +145,28 @@ class Navigator:
         pose.pose.orientation.z, pose.pose.orientation.w = math.sin(yaw / 2), math.cos(yaw / 2)
         return pose
 
+    def hold(self):
+        """Command zero velocity through Nav2's smoother: holding still, with no goal on."""
+        self.zero.publish(Twist())
+
     def ready(self):
         return self.to_pose.server_is_ready() and self.through.server_is_ready()
 
+    def close(self):
+        """Cancel every goal sent; none is sent after this (None, as for a refusal)."""
+        self.closed = True
+        for goal in self.goals:
+            goal.cancel()
+
+    def settled(self):
+        """True once Nav2 holds no goal of this run that it could still drive."""
+        self.goals = [goal for goal in self.goals if not goal.settled]
+        return not self.goals
+
     def send(self, route, precise=False, quiet=False, why=''):
         """Send a route; every send is a ``goal`` event unless ``quiet`` (a retry)."""
+        if self.closed:
+            return None
         if route and not quiet:
             x, y, yaw = route[-1]
             self.last = dict(x=round(x, 2), y=round(y, 2), yaw=round(yaw, 2), why=why)
@@ -135,11 +174,15 @@ class Navigator:
                 self.report('goal', **self.last)
         poses = [self.pose(*waypoint) for waypoint in route]
         if len(poses) == 1 or precise:
-            goal = NavigateToPose.Goal(pose=poses[-1])
+            request = NavigateToPose.Goal(pose=poses[-1])
             if precise:
-                goal.behavior_tree = self.precise_tree
-            return Goal(self.to_pose.send_goal_async(goal))
-        return Goal(self.through.send_goal_async(NavigateThroughPoses.Goal(poses=poses)))
+                request.behavior_tree = self.precise_tree
+            goal = Goal(self.to_pose.send_goal_async(request))
+        else:
+            goal = Goal(self.through.send_goal_async(NavigateThroughPoses.Goal(poses=poses)))
+        self.settled()  # forget goals Nav2 is done with
+        self.goals.append(goal)
+        return goal
 
 
 class TaskRunner(Node):
@@ -148,6 +191,7 @@ class TaskRunner(Node):
     def __init__(self, task, params):
         super().__init__(f'task_{task}')
         self.task = task
+        self.config = load_config('runner', params.get('runner'))
         self.timeout = float(params.get('timeout', 600.0))
         self.frame = params.get('map_frame', 'map')
         self.objects, self.tracks, self.memory = [], [], []
@@ -163,6 +207,7 @@ class TaskRunner(Node):
         search = load_search(params.get('search'))
         self.fov = (math.radians(float(search['hfov_deg'])), float(search['range_m']))
         self.create_subscription(DiagnosticArray, '/perception/status', self._status, 10)
+        self.conditions = self.watch_conditions(params.get('conditions') or {})
         self.coverage_config = search
         latched = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL,
                              reliability=ReliabilityPolicy.RELIABLE)
@@ -181,16 +226,20 @@ class TaskRunner(Node):
         self.stage, self.recent = None, []
         # A human override (rc, keyboard, hold) ends the task the moment it arrives.
         self.suspended, self.owner = False, None
+        self.preempting = self.ticking = False
         self.create_subscription(String, AUTHORITY_TOPIC, self._authority, latched)
         self.board = py_trees.blackboard.Client(name='runner')
-        for key in ('objects', 'tracks', 'pose', 'now', 'home', 'fov', 'coverage', 'hypotheses'):
+        for key in ('objects', 'tracks', 'pose', 'now', 'home', 'fov', 'coverage', 'hypotheses',
+                    'conditions'):
             self.board.register_key(key=key, access=py_trees.common.Access.WRITE)
         self.board.home = self.board.coverage = None
+        self.board.conditions = self.conditions
         self.board.fov = self.fov
         self.tree = py_trees.trees.BehaviourTree(TREES[task](params))
-        self.navigator = Navigator(self, self.frame)
+        self.navigator = Navigator(self, self.frame, params.get('hold_topic', '/cmd_vel_nav'))
         self.navigator.report = self.report
-        self.tree.setup(timeout=15.0, navigator=self.navigator, report=self.report)
+        self.tree.setup(timeout=15.0, navigator=self.navigator, report=self.report,
+                        preempt=self.preempt)
         self.started = None
         self.outcome = None
         self.create_timer(1.0 / float(params.get('tick_hz', 10.0)), self.tick)
@@ -225,20 +274,67 @@ class TaskRunner(Node):
             except ValueError:
                 pass
 
+    def watch_conditions(self, config):
+        """Feed tasks/conditions.py from small live topics; an empty topic disables one.
+
+        GPS_RAW_INT and the drift estimate arrive at a few Hz. The velocity check keeps
+        only the latest applied command, odometry twist and effort, judged at the tick.
+        """
+        conditions = Conditions(config)
+        topics = {**dict(fix_topic='/mavros/gpsstatus/gps1/raw',
+                         drift_topic='/calibrated_velocity_controller/drift',
+                         command_topic='/cmd_vel/applied', odom_topic='/odom/local',
+                         effort_topic='/cmd_vel_effort'), **config}
+        self.velocity = dict(command=None, measured=None, effort=None)
+        if topics['fix_topic']:
+            self.create_subscription(GPSRAW, topics['fix_topic'],
+                                     lambda m: setattr(conditions, 'fix', m.fix_type), 1)
+        if topics['drift_topic']:
+            self.create_subscription(
+                Vector3Stamped, topics['drift_topic'],
+                lambda m: conditions.drift(conditions_speed(m.vector), self.now()), 1)
+        if topics['command_topic'] and topics['odom_topic'] and topics['effort_topic']:
+            def keep(key, value):
+                self.velocity[key] = value
+            self.create_subscription(Twist, topics['command_topic'], lambda m: keep(
+                'command', (m.linear.x, m.angular.z)), 1)
+            self.create_subscription(Odometry, topics['odom_topic'], lambda m: keep(
+                'measured', (m.twist.twist.linear.x, m.twist.twist.angular.z)), 1)
+            self.create_subscription(Twist, topics['effort_topic'], lambda m: keep(
+                'effort', (m.linear.x, m.linear.y, m.angular.z)), 1)
+        return conditions
+
     def _authority(self, message):
         try:
             self.owner = json.loads(message.data).get('owner')
         except (ValueError, AttributeError, TypeError):
             self.owner = None
         self.suspended = claim_suspended(message.data)
-        if self.suspended and self.started is not None and self.outcome is None:
+        if self.suspended and self.outcome is None and self.started is not None:
             self.preempt()
+        elif self.suspended and self.outcome is None:
+            self.refuse()
 
-    def preempt(self):
-        """Yield to the human at once: cancel the goal and end; never resume."""
-        self.decide('give_up', f'{self.owner or "human"} override: stopped, no resume')
+    def refuse(self):
+        """A human has control: do not start, and never start later by itself."""
+        self.decide('give_up', f'{self.owner} has control: not starting')
+        self.report('task_refused', owner=self.owner)
+        self.finish('REFUSED')
+
+    def preempt(self, why=None):
+        """Yield to the human at once: cancel every goal and end; never resume.
+
+        From inside a tick (a leaf saw its goal cancelled by someone else) the tree is
+        stopped once the tick returns; no goal goes out meanwhile.
+        """
+        if self.outcome is not None or self.preempting:
+            return
+        self.preempting = True
+        self.navigator.close()
+        self.decide('give_up', f'{why or (self.owner or "human") + " override"}: stopped, no resume')
         self.report('task_suspended', owner=self.owner)
-        self.finish('PREEMPTED')
+        if not self.ticking:
+            self.finish('PREEMPTED')
 
     def now(self):
         return self.get_clock().now().nanoseconds / 1e9
@@ -259,7 +355,7 @@ class TaskRunner(Node):
         now = self.now()
         if event == 'decision' and self.stage and 'stage' not in details:
             details['stage'] = self.stage
-        payload = dict(task=self.task, event=event, time=now,
+        payload = dict(schema=EVENTS_SCHEMA, task=self.task, event=event, time=now,
                        elapsed=now - self.started if self.started is not None else 0.0, **details)
         self.events.publish(String(data=json.dumps(payload, default=str)))
         self.get_logger().info(f'{event} {details}')
@@ -294,8 +390,6 @@ class TaskRunner(Node):
         if self.outcome is not None:
             return
         now = self.now()
-        if self.suspended:  # a human holds the boat: the task has not started yet
-            return
         pose = self.pose()
         if self.started is None:
             if now == 0:  # waiting for /clock
@@ -324,10 +418,19 @@ class TaskRunner(Node):
                                            c['forget_s'])
         if self.board.coverage is not None:
             self.board.coverage.observe(pose, self.fov, now)
+        if None not in self.velocity.values():
+            self.conditions.tracking(self.velocity['command'], self.velocity['measured'],
+                                     self.velocity['effort'], now)
         self.recognise(now)
-        self.tree.tick()
+        self.ticking = True
+        try:
+            self.tree.tick()
+        finally:
+            self.ticking = False
         status = self.tree.root.status.name
-        if status in ('SUCCESS', 'FAILURE'):
+        if self.preempting:
+            self.finish('PREEMPTED')
+        elif status in ('SUCCESS', 'FAILURE'):
             self.finish(status)
         elif now - self.started > self.timeout:
             self.finish('TIMEOUT')
@@ -368,10 +471,24 @@ class TaskRunner(Node):
 
     def finish(self, outcome):
         self.outcome = outcome
-        self.tree.root.stop(py_trees.common.Status.INVALID)  # cancels a running Nav2 goal
+        self.navigator.close()  # every goal sent is cancelled; none goes out after
+        self.tree.root.stop(py_trees.common.Status.INVALID)
         self.report('task_finished', outcome=outcome)
         if self.started is not None:
             self.publish_status(outcome, force=True)
+
+    def settle(self):
+        """Spin until Nav2 holds no goal of this run, at most ``exit_settle_s`` (wall).
+
+        A goal still in flight is cancelled once Nav2 accepts it, so the process must
+        live until then: else Nav2 drives an orphan as soon as the mux returns to auto.
+        """
+        deadline = time.monotonic() + float(self.config['exit_settle_s'])
+        while rclpy.ok() and not self.navigator.settled() and time.monotonic() < deadline:
+            rclpy.spin_once(self, timeout_sec=0.05)
+        for _ in range(5):  # let the final events and status go out
+            rclpy.spin_once(self, timeout_sec=0.05)
+        return self.navigator.settled()
 
 
 def config_path(name):
@@ -396,6 +513,19 @@ def load_params(task, path=None):
     return params
 
 
+def run(runner):
+    """Tick until the task ends, then stay until Nav2 holds none of its goals."""
+    try:
+        while rclpy.ok() and runner.outcome is None:
+            rclpy.spin_once(runner, timeout_sec=0.1)
+    except KeyboardInterrupt:
+        runner.finish('FAILURE')
+    try:
+        runner.settle()
+    except KeyboardInterrupt:  # a second Ctrl+C: leave now
+        pass
+
+
 def main(args=None):
     parser = argparse.ArgumentParser(description='Run one RoboBoat task tree')
     parser.add_argument('--task', required=True, choices=sorted(TREES))
@@ -407,12 +537,7 @@ def main(args=None):
     rclpy.init(args=args, signal_handler_options=SignalHandlerOptions.NO)
     runner = TaskRunner(options.task, load_params(options.task, options.params))
     try:
-        while rclpy.ok() and runner.outcome is None:
-            rclpy.spin_once(runner, timeout_sec=0.1)
-        for _ in range(5):  # let the final events and status go out
-            rclpy.spin_once(runner, timeout_sec=0.05)
-    except KeyboardInterrupt:
-        runner.finish('FAILURE')
+        run(runner)
     finally:
         runner.destroy_node()
         rclpy.try_shutdown()
