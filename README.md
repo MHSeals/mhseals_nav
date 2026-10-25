@@ -10,7 +10,7 @@ Launch files separate the main responsibilities:
 
 - `robot.launch.py` composes sensors, localization, navigation, and objects. `enable_slam:=true` additionally starts the lidar-cloud RTABMap mapper; navigation and EKF localization run either way. Generally used for simulation; on the boat, launch components on their respective hosts.
 - `sensors.launch.py` starts the Velodyne driver and lidar relay with `sim:=false`, or the ROS TCP endpoint with `sim:=true`. It never starts the camera.
-- `orin.launch.py` is the only launch file the Orin runs: `camera.launch.py`, `objects.launch.py backend:=zed sim:=false` and `sensors.launch.py sim:=false`. Start it in the container (`docker exec roboboat_dev bash -c 'ros2 launch mhseals_nav orin.launch.py'`) so `ASTRO_DDS_ADDRESS` pins the camera's DDS profile.
+- `device.launch.py device:=<profile>` is how any computer starts its share of the stack. A device profile in `config/devices/` lists its parts, each an include of a launch file here with arguments, or one `ros2 run`. The profiles are `odroid` (the boat computer, with the hold-only link, fence and FCU watchdogs of `watchdogs.launch.py`), `jetson` (camera, `objects.launch.py backend:=zed`, the lidar and mhseals_testing's `host_diagnostic`), `operator` (the RTK base and the operator heartbeat) and `sim` (both computers on one machine; the watchdogs need no operator or FCU and fence a map-frame box). `only:=a,b` starts a subset, and `overrides:='<json>'` is the session layer over `$ROS_WS/config/devices/<profile>.yaml` and `~/.config/mhseals/devices/<profile>.yaml`. The profiles are the only place a part is assigned to a computer; mhseals_testing derives which host runs what from them. Start it in the container (`docker exec roboboat_dev bash -c 'ros2 launch mhseals_nav device.launch.py device:=jetson'`) so `ASTRO_DDS_ADDRESS` pins the camera's DDS profile; the TUI does this on demand. The thruster driver and `command_mux` are never parts: they start with arming in the TUI.
 - `camera.launch.py` starts the ZED wrapper with `config/zed_boat.yaml` and `config/custom_object_detection.yaml`, plus lazy `/front_camera/camera_info` and a 2 Hz preview; `slam:=true` adds raw RGB and depth.
 - `odom.launch.py` starts MAVROS and measurement relays (`fcu:=true`), robot TF, and `ekf.launch.py` (dual EKFs and Navsat; `start_ekf:=false` leaves them to a separate launch, and `~/.config/mhseals/ekf.yaml` overrides parameters per node).
 - `navigation.launch.py` starts Nav2 servers and lifecycle management. SLAM is optional.
@@ -26,6 +26,8 @@ ros2 launch mhseals_nav robot.launch.py sim:=true
 Start each component once. `robot` includes navigation, so running it also starts Nav2. `sim:=true` requires the simulator's `/clock`; use `sim:=false` on the boat.
 
 `/cmd_vel` is the final smoothed navigation output. Nav2 commands are velocity targets; the hardware PWM driver interprets Twist as effort, so autonomous propulsion requires a calibrated velocity controller.
+
+While a task runs, the runner sends zero velocity to `/cmd_vel_nav` whenever Nav2 has been silent for 0.3 s (between goals, after an abort, during the recovery Wait), so the boat keeps station. These zeros keep `/cmd_vel` flowing, so the link, fence, FCU and costmap watchdogs treat the task as autonomous from its start: a stale operator link or perception fault now holds the boat during those gaps, and the operator clears it with U. The zeros stop at an override, a refusal or the end of the run.
 
 ### Parameters
 
@@ -139,6 +141,8 @@ Heading comes from the calibrated external compass (fixed-yaw magcal) with the i
 | `COMPASS_USE2`, `COMPASS_USE3` | 0 | Internal compass disabled |
 | `COMPASS_OFS_X/Y/Z` | from magcal | Never hand-typed |
 | `SYSID_MYGCS` | 255 | Matches MAVROS `system_id` |
+| `GPS1_POS_X/Y` | `gps_link` x, −y | Antenna lever arm; the URDF is the source, FRD negates y |
+| `INS_POS1..3_X/Y` | `imu_link` x, −y | Cube IMU offset from the CoM, same source |
 
 ### Tasks
 

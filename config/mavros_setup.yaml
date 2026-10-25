@@ -1,10 +1,12 @@
 mavros_setup:
   ros__parameters:
     # Desired requests, repeated on reconnect; delivery remains unverified.
+    # ATTITUDE (30) feeds /mavros/imu/data -> /imu/raw. At SCHED_LOOP_RATE 50 the FCU
+    # refuses 50 Hz and keeps SR0_EXTRA1's 4 Hz; 25 Hz is accepted (2026-10-25).
     message_rates:
       - '33:20'
-      - '30:50'
-      - '31:50'
+      - '30:25'
+      - '31:25'
       - '24:5'
       - '27:10'
       - '1:2'
@@ -15,6 +17,8 @@ mavros_setup:
     response_timeout: 5.0
     service_wait: 10.0
     reboot_dedupe_window: 5.0
+    # Ids arriving below 0.7 of their rate over this span are requested again.
+    verify_period: 30.0
     # RC diagnostics only; does not change mux authority or stale-frame timeout.
     rc_window: 5.0
     rc_min_hz: 10.0
