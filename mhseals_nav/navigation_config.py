@@ -36,7 +36,8 @@ class StrictOverlayLoader(yaml.SafeLoader):
 
     def compose_node(self, parent, index):
         if self.check_event(yaml.AliasEvent):
-            raise ValueError('YAML aliases are unsupported in navigation overlays')
+            raise ValueError('YAML aliases are unsupported in navigation overlays at '
+                             f'{self.peek_event().start_mark}')
         return super().compose_node(parent, index)
 
     def construct_yaml_float(self, node):
@@ -50,6 +51,14 @@ StrictOverlayLoader.add_constructor('tag:yaml.org,2002:float',
                                     StrictOverlayLoader.construct_yaml_float)
 
 
+def load_strict(raw, path, loader=StrictOverlayLoader):
+    """Strict-load YAML text or bytes; every failure names the file and position."""
+    try:
+        return yaml.load(raw, Loader=loader)
+    except (ValueError, yaml.YAMLError) as error:
+        raise ValueError(f'{path}: {error}') from error
+
+
 def load_overlay(path, *, strict=False):
     """Read an optional overlay; strict mode rejects invalid existing documents."""
     try:
@@ -59,7 +68,7 @@ def load_overlay(path, *, strict=False):
             data = {}
     except FileNotFoundError:
         return {}
-    except (OSError, yaml.YAMLError, UnicodeDecodeError) as error:
+    except (OSError, ValueError, yaml.YAMLError) as error:
         if strict:
             raise ValueError(f'Invalid overlay {path}: {error}') from error
         log.error('Ignoring overlay %s: %s', path, error)
@@ -81,7 +90,7 @@ def ekf_overlay(path, node, base_path=None):
     if node not in NODES:
         raise ValueError('unsupported localization node: ' + node)
     if base_path is not None:
-        parse_base(Path(base_path).expanduser().read_bytes(), node)
+        parse_base(Path(base_path).expanduser().read_bytes(), node, base_path)
     selected = Path(path).expanduser() if path else Path.home() / '.config/mhseals/ekf.yaml'
     try:
         raw = selected.read_bytes()
@@ -89,7 +98,7 @@ def ekf_overlay(path, node, base_path=None):
         if path or selected.is_symlink():
             raise
         raw = b''
-    return parse_overlay(raw).get(node, {})
+    return parse_overlay(raw, selected).get(node, {})
 
 
 def valid_numbers(controller, follow):
@@ -340,14 +349,6 @@ def validated_merge_limits(base, limits):
             return int(value)
         return value
     return lower_navigation(base, normalized(base, limits))
-
-
-# The selected domain parameter file owns values; these declare relationships,
-# not a second set of defaults. Behavior-server limits remain independent.
-LOWERING_INPUTS = ('controller_frequency', 'vx_max', 'vy_max', 'wz_max',
-                   'vx_min', 'time_steps', 'vx_std', 'vy_std', 'wz_std',
-                   'ax_max', 'ay_max', 'az_max', 'ax_min', 'prune_distance')
-INDEPENDENT_FIELDS = ('behavior_server',)
 
 
 def lower_navigation(base, explicit):
