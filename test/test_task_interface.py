@@ -15,6 +15,9 @@ if not pytestmark.args[0]:
     import rclpy
     from mhseals_nav.tasks.interface import TaskRunner
 
+CIRCLE = {'mark': 'yellow_buoy', 'search_distance': 15.0, 'circle_radius': 3.0,
+          'circle_clockwise': False, 'circle_points': 12}
+
 
 def test_circle_waits_for_initial_tf_before_planning(monkeypatch):
     """A late TF subscriber must not fail a task with an already-visible buoy."""
@@ -27,9 +30,7 @@ def test_circle_waits_for_initial_tf_before_planning(monkeypatch):
         return SimpleNamespace(done=False, cancel=lambda: None)
 
     try:
-        runner = TaskRunner('circle_test', dict(
-            mark='yellow_buoy', search_distance=15.0, circle_radius=3.0,
-            circle_clockwise=False, circle_points=12))
+        runner = TaskRunner('circle_test', dict(CIRCLE))
         runner.objects = [('yellow_buoy', 9.0, 0.0)]
         monkeypatch.setattr(runner.navigator, 'ready', lambda: True)
         monkeypatch.setattr(runner.navigator, 'send', send)
@@ -56,9 +57,7 @@ def test_home_reported_once_and_goal_per_send(monkeypatch):
     rclpy.init()
     runner = None
     try:
-        runner = TaskRunner('circle_test', dict(
-            mark='yellow_buoy', search_distance=15.0, circle_radius=3.0,
-            circle_clockwise=False, circle_points=12))
+        runner = TaskRunner('circle_test', dict(CIRCLE))
         runner.objects = [('yellow_buoy', 9.0, 0.0)]
         events = []
         monkeypatch.setattr(runner, 'report', lambda event, **d: events.append((event, d)))
@@ -70,7 +69,7 @@ def test_home_reported_once_and_goal_per_send(monkeypatch):
         for _ in range(3):
             runner.tick()
         homes = [d for e, d in events if e == 'home']
-        assert homes == [dict(x=1.0, y=2.0)]
+        assert homes == [{'x': 1.0, 'y': 2.0}]
     finally:
         if runner is not None:
             runner.destroy_node()
@@ -78,7 +77,7 @@ def test_home_reported_once_and_goal_per_send(monkeypatch):
 
 
 def reporting_navigator(events):
-    """A real Navigator whose Nav2 clients are stubbed, so ``send`` reports for real."""
+    """Return a real Navigator with stubbed Nav2 clients, so ``send`` reports for real."""
     from mhseals_nav.tasks.interface import Navigator
     navigator = Navigator.__new__(Navigator)
     navigator.report = lambda event, **d: events.append((event, d))
@@ -103,13 +102,13 @@ def test_navigate_reports_one_goal_across_retries(monkeypatch):
     monkeypatch.setattr(interface, 'NavigateThroughPoses', SimpleNamespace(Goal=lambda **k: None))
     events = []
     node = Navigate('go', 'route', retries=0)
-    node.navigator = reporting_navigator(events)
-    node.report = lambda event, **d: events.append((event, d))
+    node.setup(navigator=reporting_navigator(events),
+               report=lambda event, **d: events.append((event, d)))
     node.board = board([(0.0, 0.0, 0.0), (4.0, 5.0, 1.5)])
     node.initialise()
     for _ in range(40):
         node.update()
-    assert events == [('goal', dict(x=4.0, y=5.0, yaw=1.5, why='go'))]
+    assert events == [('goal', {'x': 4.0, 'y': 5.0, 'yaw': 1.5, 'why': 'go'})]
 
 
 def test_navigate_on_an_empty_route_fails_without_event_or_raising():
@@ -117,8 +116,9 @@ def test_navigate_on_an_empty_route_fails_without_event_or_raising():
     from mhseals_nav.tasks.behaviours import Navigate
     events = []
     node = Navigate('go', 'route')
-    node.navigator = SimpleNamespace(send=lambda route, precise=False, quiet=False, why='': None)
-    node.report = lambda event, **d: events.append(event)
+    node.setup(navigator=SimpleNamespace(send=lambda route, precise=False, quiet=False,
+                                         why='': None),
+               report=lambda event, **d: events.append(event))
     node.board = board([])
     node.initialise()
     assert node.update() == Status.FAILURE and events == []
@@ -146,9 +146,10 @@ def test_pass_gates_through_a_gate_reports_one_goal(monkeypatch):
 
 
 def authority(owner):
-    """An authority record shaped like harness/authority.derive output."""
-    return json.dumps(dict(schema='mhseals.authority/1', owner=owner, source=None,
-                           claims=[], task=dict(state='RUNNING') if owner == 'task' else None))
+    """Return an authority record shaped like harness/authority.derive output."""
+    return json.dumps({'schema': 'mhseals.authority/1', 'owner': owner, 'source': None,
+                       'claims': [],
+                       'task': {'state': 'RUNNING'} if owner == 'task' else None})
 
 
 def test_human_override_ends_the_task_at_once_and_never_resumes(monkeypatch):
@@ -170,9 +171,7 @@ def test_human_override_ends_the_task_at_once_and_never_resumes(monkeypatch):
         return SimpleNamespace(done=False, cancel=lambda: cancels.append(1))
 
     try:
-        runner = TaskRunner('circle_test', dict(
-            mark='yellow_buoy', search_distance=15.0, circle_radius=3.0,
-            circle_clockwise=False, circle_points=12))
+        runner = TaskRunner('circle_test', dict(CIRCLE))
         runner.objects = [('yellow_buoy', 9.0, 0.0)]
         monkeypatch.setattr(runner.navigator, 'ready', lambda: True)
         monkeypatch.setattr(runner.navigator, 'send', send)
@@ -194,10 +193,6 @@ def test_human_override_ends_the_task_at_once_and_never_resumes(monkeypatch):
         rclpy.try_shutdown()
 
 
-CIRCLE = dict(mark='yellow_buoy', search_distance=15.0, circle_radius=3.0,
-              circle_clockwise=False, circle_points=12)
-
-
 @pytest.mark.parametrize('owner', ['rc', 'keyboard', 'hold'])
 def test_a_task_started_while_a_human_has_control_refuses_and_never_starts(
         monkeypatch, owner):
@@ -214,7 +209,7 @@ def test_a_task_started_while_a_human_has_control_refuses_and_never_starts(
         monkeypatch.setattr(runner, 'report', lambda event, **d: events.append((event, d)))
         runner._authority(SimpleNamespace(data=authority(owner)))
         assert runner.outcome == 'REFUSED' and EXIT_CODES['REFUSED'] == 4
-        assert ('task_refused', dict(owner=owner)) in events
+        assert ('task_refused', {'owner': owner}) in events
         assert f'{owner} has control: not starting' in [
             d.get('reason') for e, d in events if e == 'decision']
         runner._authority(SimpleNamespace(data=authority('none')))  # released
@@ -251,7 +246,7 @@ def test_a_goal_cancelled_by_someone_else_ends_the_run_after_the_tick(monkeypatc
         goals[0].done, goals[0].status = True, 'CANCELED'  # the TUI revoked it
         runner.tick()
         assert runner.outcome == 'PREEMPTED' and len(goals) == 1
-        assert ('task_finished', dict(outcome='PREEMPTED')) in events
+        assert ('task_finished', {'outcome': 'PREEMPTED'}) in events
         for _ in range(3):
             runner.tick()
         assert len(goals) == 1
@@ -262,8 +257,11 @@ def test_a_goal_cancelled_by_someone_else_ends_the_run_after_the_tick(monkeypatc
 
 
 def test_an_override_before_nav2_accepts_cancels_the_goal_on_the_way_out(monkeypatch):
-    """The real exit path: a goal still in flight at an override is cancelled once Nav2
-    accepts it, however busy high-rate topics keep the executor; never left to drive."""
+    """Cancel a goal still in flight at an override on the real exit path.
+
+    Once Nav2 accepts it, however busy high-rate topics keep the executor, it is
+    cancelled and never left to drive.
+    """
     import threading
     import time
     from geometry_msgs.msg import Twist
@@ -293,6 +291,7 @@ def test_an_override_before_nav2_accepts_cancels_the_goal_on_the_way_out(monkeyp
         runner = TaskRunner('circle_test', dict(CIRCLE))
         runner.objects = [('yellow_buoy', 9.0, 0.0)]
         monkeypatch.setattr(runner, 'pose', lambda: (1.0, 0.0, 0.5))
+        runner.navigator.backup_wait_s = 0.0  # this fake Nav2 has no backup server
         server = rclpy.create_node('fake_nav2')
         for kind, name in ((NavigateToPose, 'navigate_to_pose'),
                            (NavigateThroughPoses, 'navigate_through_poses')):
@@ -324,6 +323,82 @@ def test_an_override_before_nav2_accepts_cancels_the_goal_on_the_way_out(monkeyp
             if node is not None:
                 node.destroy_node()
         rclpy.try_shutdown()
+
+
+def test_an_override_cancels_a_back_out_in_flight_and_none_goes_out_after(monkeypatch):
+    """Track a BackUp goal like a navigation goal: cancel it on the way out."""
+    import threading
+    import time
+    from nav2_msgs.action import BackUp
+    from rclpy.action import ActionServer, CancelResponse
+    from rclpy.executors import MultiThreadedExecutor
+    from mhseals_nav.tasks import interface
+    rclpy.init()
+    runner = server = executor = None
+    cancelled = []
+
+    def execute(handle):
+        deadline = time.monotonic() + 10.0
+        while not handle.is_cancel_requested and time.monotonic() < deadline:
+            time.sleep(0.01)
+        if handle.is_cancel_requested:
+            cancelled.append('BackUp')
+            handle.canceled()
+        else:
+            handle.abort()
+        return BackUp.Result()
+
+    try:
+        runner = TaskRunner('circle_test', dict(CIRCLE))
+        monkeypatch.setattr(runner, 'pose', lambda: None)  # no pose: the tree sends nothing
+        runner.started = runner.get_clock().now().nanoseconds / 1e9  # the task is under way
+        server = rclpy.create_node('fake_behavior_server')
+        ActionServer(server, BackUp, 'backup', execute,
+                     cancel_callback=lambda request: CancelResponse.ACCEPT)
+        assert runner.navigator.backup.wait_for_server(timeout_sec=10.0)
+        reverse = (1.8, 0.1, 40.0)
+        goal = runner.navigator.send([(0.0, 0.0, 0.0)], why='back out', reverse=reverse)
+        assert goal is not None and goal.handle is None  # Nav2 not spinning: in flight
+        runner._authority(SimpleNamespace(data=authority('rc')))
+        assert runner.outcome == 'PREEMPTED'
+        assert runner.navigator.send([(0.0, 0.0, 0.0)], reverse=reverse) is None
+        executor = MultiThreadedExecutor()
+        executor.add_node(server)
+        threading.Thread(target=executor.spin, daemon=True).start()
+        interface.run(runner)
+        assert goal.handle is not None and goal.handle.accepted and goal.settled
+        deadline = time.monotonic() + 3.0
+        while not cancelled and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert cancelled == ['BackUp']
+    finally:
+        if executor is not None:
+            executor.shutdown()
+        for node in (server, runner):
+            if node is not None:
+                node.destroy_node()
+        rclpy.try_shutdown()
+
+
+def test_ready_waits_for_the_backup_server_but_not_for_good(monkeypatch):
+    from mhseals_nav.tasks import interface
+    from mhseals_nav.tasks.interface import Navigator
+    navigator = Navigator.__new__(Navigator)
+    up = SimpleNamespace(server_is_ready=lambda: True)
+    backup = [False]
+    navigator.to_pose = navigator.through = up
+    navigator.backup = SimpleNamespace(server_is_ready=lambda: backup[0])
+    navigator.backup_wait_s, navigator.backup_since = 15.0, None
+    warnings = []
+    navigator.node = SimpleNamespace(get_logger=lambda: SimpleNamespace(
+        warning=lambda message, once=False: warnings.append(message)))
+    clock = [100.0]
+    monkeypatch.setattr(interface.time, 'monotonic', lambda: clock[0])
+    assert not navigator.ready()
+    backup[0] = True
+    assert navigator.ready() and not warnings
+    backup[0], clock[0] = False, 116.0  # never came up: start anyway, and say so
+    assert navigator.ready() and len(warnings) == 1
 
 
 def test_cancel_before_acceptance_still_cancels():
@@ -370,7 +445,7 @@ def test_status_follows_the_mission_and_stale_tracks_expire(monkeypatch):
     rclpy.init()
     runner = None
     try:
-        params = dict(tasks=['nav_channel', 'return_home'], timeout=100.0)
+        params = {'tasks': ['nav_channel', 'return_home'], 'timeout': 100.0}
         from mhseals_nav.tasks.interface import load_params
         for name in params['tasks']:
             params[name] = load_params(name)
@@ -385,6 +460,11 @@ def test_status_follows_the_mission_and_stale_tracks_expire(monkeypatch):
         clock = [10.0]
         monkeypatch.setattr(runner, 'now', lambda: clock[0])
         runner._remember([Track('red_pole_buoy', 7.0, 1.5, 0.9, None, True, False, '3')])
+        position = SimpleNamespace(x=20.0, y=5.0)
+        runner._tracks(SimpleNamespace(tracks=[SimpleNamespace(  # a course-map prior
+            class_id='green_pole_buoy', confidence=0.0, motion=1, source=1, id=9,
+            pose=SimpleNamespace(covariance=[0.0] * 36, pose=SimpleNamespace(
+                position=position)))]))
         runner.tick()
         assert runner.objects == [('red_pole_buoy', 7.0, 1.5)]
         status = published[-1]
@@ -395,7 +475,36 @@ def test_status_follows_the_mission_and_stale_tracks_expire(monkeypatch):
         clock[0] += runner.memory_horizon + 1  # the tracker went quiet
         runner.tick()
         assert runner.objects == [] and runner.board.objects == []
+        assert [(t.label, t.prior) for t in runner.board.tracks] == [('green_pole_buoy', True)]
     finally:
         if runner is not None:
             runner.destroy_node()
         rclpy.try_shutdown()
+
+
+def test_no_zero_twist_after_the_run_is_closed():
+    """Navigator.hold sends nothing once an override (or the end) closed the run."""
+    from mhseals_nav.tasks.interface import Navigator
+    sent = []
+    navigator = Navigator.__new__(Navigator)
+    navigator.closed, navigator.goals = False, []
+    navigator.zero = SimpleNamespace(publish=sent.append)
+    navigator.hold()
+    navigator.close()
+    navigator.hold()
+    assert len(sent) == 1
+
+
+def test_settle_reports_goals_still_open(monkeypatch):
+    """When exit_settle_s runs out with a goal open, it is warned and reported."""
+    from mhseals_nav.tasks import interface
+    events, warnings = [], []
+    runner = SimpleNamespace(
+        config={'exit_settle_s': 0.0},
+        navigator=SimpleNamespace(settled=lambda: False, goals=[object()]),
+        get_logger=lambda: SimpleNamespace(warning=warnings.append),
+        report=lambda event, **d: events.append((event, d)))
+    monkeypatch.setattr(interface.rclpy, 'ok', lambda: True)
+    monkeypatch.setattr(interface.rclpy, 'spin_once', lambda *a, **k: None)
+    assert interface.TaskRunner.settle(runner) is False
+    assert events == [('goals_unsettled', {'count': 1})] and warnings

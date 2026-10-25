@@ -14,24 +14,24 @@ Gates only stop or skip; they never start or resume anything.
 
 import math
 
-from py_trees.common import Status
-
+from mhseals_nav.tasks import load_config
 from mhseals_nav.tasks.behaviours import Leaf
-
-DEFAULTS = dict(precise_min_fix=6, float_policy='perception', drift_max=0.35, drift_s=10.0,
-                track_err_max=[0.15, 0.15], track_err_s=5.0, sat_effort=0.95)
+from py_trees.common import Status
 
 
 class Conditions:
-    """The latest boat state and how long each bad condition has held."""
+    """The latest boat state and how long each bad condition has held.
+
+    Settings and topics default to mission.yaml's ``conditions``; ``config`` overrides.
+    """
 
     def __init__(self, config=None):
-        self.cfg = {**DEFAULTS, **(config or {})}
+        self.cfg = {**load_config('mission')['conditions'], **(config or {})}
         self.fix = None
         self.since = {}  # condition -> time it began to hold
 
     def held(self, name, bad, now):
-        """Seconds the condition ``name`` has held (0 when it does not)."""
+        """Return the seconds the condition has held (0 when it does not)."""
         if not bad:
             self.since.pop(name, None)
             return 0.0
@@ -81,7 +81,14 @@ class Gate(Leaf):
 
 
 class Watch(Gate):
-    """Run beside a task: RUNNING while fit, FAILURE (aborting the task) once not."""
+    """Run beside a task: RUNNING while the thrusters keep up, FAILURE (abort) once not.
+
+    Only a failing thruster aborts a running task. Drift and the fix tier only keep
+    precise tasks from starting: stopping a dock half way would leave the boat in a bay.
+    """
+
+    def __init__(self, name, precise=False):
+        super().__init__(name, precise=False)
 
     def update(self):
         return Status.RUNNING if super().update() == Status.SUCCESS else Status.FAILURE

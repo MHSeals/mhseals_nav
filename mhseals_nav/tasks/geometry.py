@@ -8,7 +8,7 @@ def heading(a, b):
 
 
 def forward(pose, distance):
-    """The point ``distance`` metres ahead of ``pose``, facing the same way."""
+    """Return the point ``distance`` metres ahead of ``pose``, facing the same way."""
     x, y, yaw = pose
     return (x + distance * math.cos(yaw), y + distance * math.sin(yaw), yaw)
 
@@ -64,7 +64,7 @@ def circle(center, radius, points, clockwise, start):
 
 
 def reverse(route):
-    """The same waypoints in reverse, each turned around."""
+    """Return the same waypoints in reverse, each turned around."""
     return [(x, y, math.atan2(math.sin(yaw + math.pi), math.cos(yaw + math.pi)))
             for x, y, yaw in reversed(route)]
 
@@ -91,6 +91,30 @@ def through(gate, before=1.5, after=1.1):
     x, y, yaw = gate
     c, s = math.cos(yaw), math.sin(yaw)
     return [(x - before * c, y - before * s, yaw), (x + after * c, y + after * s, yaw)]
+
+
+def chain(gates, corner_side, after):
+    """One route through ``gates`` in order, with a mid-point where the route turns.
+
+    When the next gate's lead-in lies more than ``corner_side`` m to the side of the
+    last gate's line, the path turns between them; a pose half way between the two,
+    facing along that leg, keeps the controller from cutting the corner over a buoy.
+    Each exit lies ``after`` m past its gate (see ``through``).
+    """
+    route = []
+    for gate in gates:
+        lead_in, out = through(gate, after=after)
+        if route:
+            last = route[-1]
+            yaw = last[2]
+            side = -(lead_in[0] - last[0]) * math.sin(yaw) + (lead_in[1] - last[1]) * math.cos(yaw)
+            if abs(side) > corner_side:
+                leg = heading(last, lead_in)
+                # The exit already faces the leg, so the turn begins at the gate.
+                route[-1] = (last[0], last[1], leg)
+                route.append(((last[0] + lead_in[0]) / 2, (last[1] + lead_in[1]) / 2, leg))
+        route += [lead_in, out]
+    return route
 
 
 def next_gate(gates, pose, cleared, direction=None, horizon=25.0, separation=2.0):
@@ -187,7 +211,7 @@ def along(gate, pose):
 
 
 def lined_up(gate, pose, before=1.5, half_width=1.0):
-    """Is ``pose`` between the gate's lead-in pose and its line, near the middle?"""
+    """Tell whether ``pose`` is between the gate's lead-in and its line, near the middle."""
     g = math.cos(gate[2]), math.sin(gate[2])
     dx, dy = pose[0] - gate[0], pose[1] - gate[1]
     along, across = dx * g[0] + dy * g[1], -dx * g[1] + dy * g[0]
@@ -195,7 +219,7 @@ def lined_up(gate, pose, before=1.5, half_width=1.0):
 
 
 def crossed(gate, pose, previous=None, beyond=0.6, half_width=2.5):
-    """Has the boat crossed ``gate``: past its line, within reach of its middle?
+    """Tell whether the boat crossed ``gate``: past its line, within reach of its middle.
 
     With ``previous`` (the pose a tick before), a crossing between the two counts
     too, so a fast boat or a slow tick cannot skip over the check.
@@ -221,7 +245,7 @@ def crossed(gate, pose, previous=None, beyond=0.6, half_width=2.5):
 
 
 def look_around(pose, angle=1.05):
-    """A forward camera's sweep: turn in place to one side, then to the other.
+    """Return a forward camera's sweep: turn in place to one side, then to the other.
 
     Two single-pose routes, sent one after the other: Nav2 drops waypoints within
     a metre of the boat and calls a route done when the boat already sits at its

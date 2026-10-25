@@ -18,10 +18,24 @@ never resumes by itself. Started while a human has control, the task refuses to 
 import argparse
 import json
 import math
+from pathlib import Path
 import sys
 import time
-from pathlib import Path
 
+from action_msgs.msg import GoalStatus
+from builtin_interfaces.msg import Duration
+from diagnostic_msgs.msg import DiagnosticArray
+from geometry_msgs.msg import Point, PoseStamped, Twist, Vector3Stamped
+from mavros_msgs.msg import GPSRAW
+from mhseals_nav.navigation_config import load_strict
+from mhseals_nav.tasks import load_config, tracks
+from mhseals_nav.tasks.conditions import Conditions, speed as conditions_speed
+from mhseals_nav.tasks.recognition import Recogniser
+from mhseals_nav.tasks.search import Coverage, load_config as load_search
+from mhseals_nav.tasks.trees import KINDS, TREES
+from nav2_msgs.action import BackUp, NavigateThroughPoses, NavigateToPose
+from nav2_msgs.msg import SpeedLimit
+from nav_msgs.msg import Odometry
 import py_trees
 import rclpy
 from rclpy.action import ActionClient
@@ -29,28 +43,14 @@ from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
 from rclpy.signals import SignalHandlerOptions
 from rclpy.time import Time
-import yaml
-from geometry_msgs.msg import PoseStamped, Twist, Vector3Stamped
-from mavros_msgs.msg import GPSRAW
-from nav_msgs.msg import Odometry
-from nav2_msgs.action import NavigateThroughPoses, NavigateToPose
-from action_msgs.msg import GoalStatus
 from std_msgs.msg import String
 from tf2_ros import Buffer, TransformException, TransformListener
 from vision_msgs.msg import Detection3DArray
-
-from diagnostic_msgs.msg import DiagnosticArray
-
-from mhseals_nav.tasks import load_config, tracks
-from mhseals_nav.tasks.conditions import Conditions, speed as conditions_speed
-from mhseals_nav.tasks.trees import KINDS, TREES
 
 try:  # perception v2 messages (pv2-track); without them only /objects/map is read
     from mhseals_nav.msg import TrackArray
 except ImportError:
     TrackArray = None
-from mhseals_nav.tasks.search import Coverage, load_config as load_search
-from mhseals_nav.tasks.recognition import Recogniser
 
 AUTHORITY_TOPIC = '/mhseals_testing/authority'
 EVENTS_SCHEMA = 'mhseals.task_events/1'  # every /task/events message (test/fixtures)
@@ -60,7 +60,7 @@ HUMAN_OWNERS = ('rc', 'keyboard', 'hold')
 
 
 def claim_suspended(record):
-    """True when an authority record (JSON text) is owned by a human.
+    """Tell whether an authority record (JSON text) is owned by a human.
 
     The arbiter never publishes a task claim: a running task is only a source,
     so a human owner (rc, keyboard, hold) is what suspends it. A missing or
@@ -126,13 +126,17 @@ class Navigator:
     can cancel them all, including one whose request is still in flight.
     """
 
-    def __init__(self, node, frame='map', hold_topic='/cmd_vel_nav'):
+    def __init__(self, node, frame='map', hold_topic='/cmd_vel_nav', backup_wait_s=0.0,
+                 speed_limit_topic='/speed_limit'):
         from ament_index_python.packages import get_package_share_directory
         self.node, self.frame, self.report, self.last = node, frame, None, None
+        self.backup_wait_s, self.backup_since = backup_wait_s, None
         self.goals, self.closed = [], False
         self.zero = node.create_publisher(Twist, hold_topic, 1)
+        self.limit = node.create_publisher(SpeedLimit, speed_limit_topic, 10)
         self.to_pose = ActionClient(node, NavigateToPose, 'navigate_to_pose')
         self.through = ActionClient(node, NavigateThroughPoses, 'navigate_through_poses')
+        self.backup = ActionClient(node, BackUp, 'backup')  # behavior_server's backup plugin
         # Docking ends on the tight goal checker (behavior_trees/nav_precise.xml).
         self.precise_tree = (f"{get_package_share_directory('mhseals_nav')}"
                              '/behavior_trees/nav_precise.xml')
@@ -146,11 +150,40 @@ class Navigator:
         return pose
 
     def hold(self):
-        """Command zero velocity through Nav2's smoother: holding still, with no goal on."""
-        self.zero.publish(Twist())
+        """Command zero velocity through Nav2's smoother: holding still, with no goal on.
+
+        Nothing goes out once the run is closed (an override, or the end): the task
+        must not command the boat after a human took it.
+        """
+        if not self.closed:
+            self.zero.publish(Twist())
+
+    def speed_limit(self, speed):
+        """Cap Nav2's controller at ``speed`` m/s; 0 lifts the cap.
+
+        Lifting it still goes out after an override: it commands no motion, and a
+        cap left behind would slow whoever drives with Nav2 next.
+        """
+        self.limit.publish(SpeedLimit(percentage=False, speed_limit=float(speed)))
 
     def ready(self):
-        return self.to_pose.server_is_ready() and self.through.server_is_ready()
+        """Nav2's navigators are up, and the backup behaviour or ``backup_wait_s`` gone by.
+
+        Without the backup server a dock exit drives out instead of reversing, so it is
+        waited for, but only so long: no other task needs it.
+        """
+        if not (self.to_pose.server_is_ready() and self.through.server_is_ready()):
+            return False
+        if self.backup.server_is_ready():
+            return True
+        now = time.monotonic()
+        self.backup_since = self.backup_since or now
+        if now - self.backup_since < self.backup_wait_s:
+            return False
+        self.node.get_logger().warning(
+            f'no backup server after {self.backup_wait_s} s: a dock exit will drive out',
+            once=True)
+        return True
 
     def close(self):
         """Cancel every goal sent; none is sent after this (None, as for a refusal)."""
@@ -159,21 +192,30 @@ class Navigator:
             goal.cancel()
 
     def settled(self):
-        """True once Nav2 holds no goal of this run that it could still drive."""
+        """Tell whether Nav2 holds no goal of this run that it could still drive."""
         self.goals = [goal for goal in self.goals if not goal.settled]
         return not self.goals
 
-    def send(self, route, precise=False, quiet=False, why=''):
-        """Send a route; every send is a ``goal`` event unless ``quiet`` (a retry)."""
-        if self.closed:
+    def send(self, route, precise=False, quiet=False, why='', reverse=None):
+        """Send a route; every send is a ``goal`` event unless ``quiet`` (a retry).
+
+        ``reverse`` (distance m, speed m/s, allowed s) reverses straight towards the
+        route's end with Nav2's BackUp instead of planning to it.
+        """
+        if self.closed or (reverse is not None and not self.backup.server_is_ready()):
             return None
         if route and not quiet:
             x, y, yaw = route[-1]
-            self.last = dict(x=round(x, 2), y=round(y, 2), yaw=round(yaw, 2), why=why)
+            self.last = {'x': round(x, 2), 'y': round(y, 2), 'yaw': round(yaw, 2), 'why': why}
             if self.report is not None:
                 self.report('goal', **self.last)
         poses = [self.pose(*waypoint) for waypoint in route]
-        if len(poses) == 1 or precise:
+        if reverse is not None:
+            distance, speed, seconds = reverse
+            goal = Goal(self.backup.send_goal_async(BackUp.Goal(
+                target=Point(x=float(distance)), speed=float(speed),
+                time_allowance=Duration(sec=int(seconds)))))
+        elif len(poses) == 1 or precise:
             request = NavigateToPose.Goal(pose=poses[-1])
             if precise:
                 request.behavior_tree = self.precise_tree
@@ -194,7 +236,7 @@ class TaskRunner(Node):
         self.config = load_config('runner', params.get('runner'))
         self.timeout = float(params.get('timeout', 600.0))
         self.frame = params.get('map_frame', 'map')
-        self.objects, self.tracks, self.memory = [], [], []
+        self.objects, self.tracks, self.memory, self.priors = [], [], [], []
         self.memory_horizon = float(params.get('memory', 5.0))
         self.v2_at = None  # last /perception/tracks message: it supersedes /objects/map
         self.tf = Buffer()
@@ -218,11 +260,11 @@ class TaskRunner(Node):
             QoSProfile(depth=100, durability=DurabilityPolicy.TRANSIENT_LOCAL))
         self.status = self.create_publisher(String, '/task/status', latched)
         self.hypotheses = self.create_publisher(String, '/task/hypotheses', latched)
-        self.recogniser = Recogniser.from_yaml(config_path('recognition.yaml'))
+        self.recogniser = Recogniser(load_config('recognition'))
         self.status_at, self.status_last, self.hypotheses_at = None, None, None
         stages = params.get('tasks', [task] if task != 'mission' else [])
-        self.stages = {name: dict(state='pending', attempts=0, failures=0, elapsed=0.0,
-                                  since=None) for name in stages}
+        self.stages = {name: {'state': 'pending', 'attempts': 0, 'failures': 0,
+                              'elapsed': 0.0, 'since': None} for name in stages}
         self.stage, self.recent = None, []
         # A human override (rc, keyboard, hold) ends the task the moment it arrives.
         self.suspended, self.owner = False, None
@@ -236,32 +278,36 @@ class TaskRunner(Node):
         self.board.conditions = self.conditions
         self.board.fov = self.fov
         self.tree = py_trees.trees.BehaviourTree(TREES[task](params))
-        self.navigator = Navigator(self, self.frame, params.get('hold_topic', '/cmd_vel_nav'))
+        self.navigator = Navigator(self, self.frame, params.get('hold_topic', '/cmd_vel_nav'),
+                                   float(self.config['backup_wait_s']))
         self.navigator.report = self.report
         self.tree.setup(timeout=15.0, navigator=self.navigator, report=self.report,
-                        preempt=self.preempt)
+                        preempt=self.preempt, runner=self.config)
         self.started = None
         self.outcome = None
         self.create_timer(1.0 / float(params.get('tick_hz', 10.0)), self.tick)
 
     def _remember(self, seen):
         self.memory = tracks.remember(self.memory, seen, self.now(), self.memory_horizon)
-        self._world(seen)
+        self._world()
 
-    def _world(self, priors=()):
+    def _world(self):
+        """Remembered live tracks, plus the latest course-map priors (kept as tracks expire)."""
         remembered = [track for track, _ in self.memory]
-        self.tracks = remembered + [t for t in priors if t.prior]
+        self.tracks = remembered + self.priors
         self.objects = tracks.objects(remembered)
 
     def _objects(self, message):
         # Remembered for a few seconds, so a track that drops out briefly does not
         # make a sighting flicker. Superseded while perception v2 tracks arrive.
-        if self.v2_at is None or self.now() - self.v2_at > 2.0:
+        if self.v2_at is None or self.now() - self.v2_at > self.config['tracks_supersede_s']:
             self._remember(tracks.from_detections(message))
 
     def _tracks(self, message):
         self.v2_at = self.now()
-        self._remember(tracks.from_track_array(message))
+        seen = tracks.from_track_array(message)
+        self.priors = [track for track in seen if track.prior]  # republished while they hold
+        self._remember(seen)
 
     def _status(self, message):
         """Take the camera's field of view from the perception backend's status."""
@@ -281,11 +327,8 @@ class TaskRunner(Node):
         only the latest applied command, odometry twist and effort, judged at the tick.
         """
         conditions = Conditions(config)
-        topics = {**dict(fix_topic='/mavros/gpsstatus/gps1/raw',
-                         drift_topic='/calibrated_velocity_controller/drift',
-                         command_topic='/cmd_vel/applied', odom_topic='/odom/local',
-                         effort_topic='/cmd_vel_effort'), **config}
-        self.velocity = dict(command=None, measured=None, effort=None)
+        topics = conditions.cfg
+        self.velocity = {'command': None, 'measured': None, 'effort': None}
         if topics['fix_topic']:
             self.create_subscription(GPSRAW, topics['fix_topic'],
                                      lambda m: setattr(conditions, 'fix', m.fix_type), 1)
@@ -316,7 +359,7 @@ class TaskRunner(Node):
             self.refuse()
 
     def refuse(self):
-        """A human has control: do not start, and never start later by itself."""
+        """Do not start while a human has control, nor later by itself."""
         self.decide('give_up', f'{self.owner} has control: not starting')
         self.report('task_refused', owner=self.owner)
         self.finish('REFUSED')
@@ -331,7 +374,8 @@ class TaskRunner(Node):
             return
         self.preempting = True
         self.navigator.close()
-        self.decide('give_up', f'{why or (self.owner or "human") + " override"}: stopped, no resume')
+        why = why or f'{self.owner or "human"} override'
+        self.decide('give_up', f'{why}: stopped, no resume')
         self.report('task_suspended', owner=self.owner)
         if not self.ticking:
             self.finish('PREEMPTED')
@@ -355,8 +399,9 @@ class TaskRunner(Node):
         now = self.now()
         if event == 'decision' and self.stage and 'stage' not in details:
             details['stage'] = self.stage
-        payload = dict(schema=EVENTS_SCHEMA, task=self.task, event=event, time=now,
-                       elapsed=now - self.started if self.started is not None else 0.0, **details)
+        payload = {'schema': EVENTS_SCHEMA, 'task': self.task, 'event': event, 'time': now,
+                   'elapsed': now - self.started if self.started is not None else 0.0,
+                   **details}
         self.events.publish(String(data=json.dumps(payload, default=str)))
         self.get_logger().info(f'{event} {details}')
         self.follow(event, details, payload)
@@ -374,8 +419,8 @@ class TaskRunner(Node):
             kind = KINDS.get(details['stage'])
             if kind and event != 'stage_failed':
                 self.recogniser.mark(kind, 'done' if event == 'stage_completed' else 'failed')
-            stage['state'] = dict(stage_completed='done', stage_skipped='skipped',
-                                  stage_failed='running')[event]
+            stage['state'] = {'stage_completed': 'done', 'stage_skipped': 'skipped',
+                              'stage_failed': 'running'}[event]
             if event == 'stage_failed':
                 stage['failures'] += 1
             if stage['since'] is not None:
@@ -460,14 +505,16 @@ class TaskRunner(Node):
         for name, stage in self.stages.items():
             if stage['state'] == 'running' and stage['since'] is not None:
                 stages[name]['elapsed'] = round(now - stage['since'], 1)
-        self.status.publish(String(data=json.dumps(dict(
-            schema='mhseals.mission_status/1', task=self.task, status=self.outcome or status,
-            elapsed=round(now - (self.started or now), 1), tip=tip.name if tip else None,
-            stage=self.stage or (self.task if self.task != 'mission' else None),
-            phase=getattr(tip, 'phase', None) if self.outcome is None else 'done',
-            behaviour=tip.name if tip else None, goal=self.navigator.last, stages=stages,
-            remaining=[n for n, st in self.stages.items() if st['state'] == 'pending'],
-            recent=self.recent), default=str)))
+        self.status.publish(String(data=json.dumps({
+            'schema': 'mhseals.mission_status/1', 'task': self.task,
+            'status': self.outcome or status, 'elapsed': round(now - (self.started or now), 1),
+            'tip': tip.name if tip else None,
+            'stage': self.stage or (self.task if self.task != 'mission' else None),
+            'phase': getattr(tip, 'phase', None) if self.outcome is None else 'done',
+            'behaviour': tip.name if tip else None, 'goal': self.navigator.last,
+            'stages': stages,
+            'remaining': [n for n, st in self.stages.items() if st['state'] == 'pending'],
+            'recent': self.recent}, default=str)))
 
     def finish(self, outcome):
         self.outcome = outcome
@@ -486,13 +533,19 @@ class TaskRunner(Node):
         deadline = time.monotonic() + float(self.config['exit_settle_s'])
         while rclpy.ok() and not self.navigator.settled() and time.monotonic() < deadline:
             rclpy.spin_once(self, timeout_sec=0.05)
+        settled = self.navigator.settled()
+        if not settled:  # an operator must know a goal may still be live in Nav2
+            open_goals = len(self.navigator.goals)
+            self.get_logger().warning(f'{open_goals} Nav2 goal(s) still open after '
+                                      f"{self.config['exit_settle_s']} s")
+            self.report('goals_unsettled', count=open_goals)
         for _ in range(5):  # let the final events and status go out
             rclpy.spin_once(self, timeout_sec=0.05)
-        return self.navigator.settled()
+        return settled
 
 
 def config_path(name):
-    """A task YAML from the installed share, else from this source tree."""
+    """Return a task YAML's path in the installed share, else in this source tree."""
     from ament_index_python.packages import get_package_share_directory, PackageNotFoundError
     try:
         path = Path(get_package_share_directory('mhseals_nav')) / 'config/tasks' / name
@@ -505,8 +558,8 @@ def config_path(name):
 
 def load_params(task, path=None):
     """Load a task's YAML; for the mission, each task's own YAML under its name."""
-    with open(path or config_path(f'{task}.yaml'), encoding='utf-8') as stream:
-        params = yaml.safe_load(stream) or {}
+    path = path or config_path(f'{task}.yaml')
+    params = load_strict(Path(path).read_text(encoding='utf-8'), path) or {}
     if task == 'mission':
         for name in params['tasks']:
             params[name] = {**load_params(name), **params.get(name, {})}
