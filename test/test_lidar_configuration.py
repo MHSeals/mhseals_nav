@@ -29,13 +29,15 @@ def overlay(tmp_path, data):
 
 
 def test_defaults_deployment_selection_and_explicit_aliases(share, tmp_path):
-    """Preserve both historical endpoints as visible, separately hashed layers."""
+    """Resolve the single authoritative endpoint plus an explicit deployment overlay."""
     standalone = resolve_lidar(share=share)
-    robot = resolve_lidar(deployment=ROOT / 'config/lidar_robot.yaml', share=share)
+    deployment = overlay(tmp_path, {'endpoint': {'ip': '192.168.7.9'}})
+    robot = resolve_lidar(deployment=deployment, share=share)
     assert standalone['driver']['device_ip'] == '192.168.0.201'
-    assert robot['driver']['device_ip'] == '192.168.1.201'
+    assert robot['driver']['device_ip'] == '192.168.7.9'
+    assert not (ROOT / 'config/lidar_robot.yaml').exists()
     selected = overlay(tmp_path, {'endpoint': {'ip': '10.1.2.3'}, 'rpm': 420})
-    custom = resolve_lidar(selected, ROOT / 'config/lidar_robot.yaml',
+    custom = resolve_lidar(selected, deployment,
                            {'velodyne_port': '1234', 'velodyne_ip': ''}, share=share)
     assert custom['driver']['device_ip'] == '10.1.2.3'
     assert custom['driver']['port'] == 1234
@@ -82,9 +84,8 @@ def test_custom_calibration_relative_origin_and_content_identity(share, tmp_path
     result = resolve_lidar(selected, overrides={'velodyne_port': '1234'}, share=share)
     assert result['transform']['calibration'] == str(path)
     assert result['calibration'] == {'path': str(path), 'sha256': sha256(raw).hexdigest()}
-    origins = result['resolution'].origins
-    assert origins['lidar.calibration'][-1].source == selected
-    assert origins['lidar.endpoint.port'][-1].layer == 'session'
+    assert result['origins']['lidar.calibration'] == str(Path(selected).resolve())
+    assert result['origins']['lidar.endpoint.port'] == '<explicit>'
     path.write_bytes(raw.replace(b'distance_resolution: 0.002', b'distance_resolution: 0.003'))
     assert resolve_lidar(selected, share=share)['calibration']['sha256'] != sha256(raw).hexdigest()
 
