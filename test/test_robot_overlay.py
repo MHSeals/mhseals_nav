@@ -121,3 +121,13 @@ def test_hardware_robot_leaves_sensors_and_perception_to_the_orin():
     for include in includes.values():
         assert include.condition.args[0].name == 'sim'
     assert dict(includes['objects'].launch_arguments) == {'sim': 'true', 'backend': 'sim'}
+
+
+def test_command_mux_reaches_navigation_which_owns_the_watchdog():
+    entities = robot_factory()
+    declared = {e.args[0]: e.default_value for e in entities if hasattr(e, 'default_value')}
+    assert declared['command_mux'] == 'false'
+    timer = next(e for e in entities if getattr(e, 'period', None) == 5.0)
+    assert len(timer.actions) == 1
+    assert dict(timer.actions[0].launch_arguments)['command_mux'].name == 'command_mux'
+    assert 'costmap_watchdog' not in (ROOT / 'launch/robot.launch.py').read_text()
