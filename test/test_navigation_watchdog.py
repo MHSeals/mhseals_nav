@@ -1,4 +1,4 @@
-"""navigation.launch.py starts the stale-costmap watchdog only alongside a command_mux."""
+"""navigation.launch.py starts the costmap watchdog and approach guard only beside a mux."""
 
 import importlib.util
 from pathlib import Path
@@ -28,6 +28,24 @@ def test_watchdog_follows_command_mux(mux, started):
             entity.execute(context)
     if mux is not None:
         context.launch_configurations['command_mux'] = mux
-    (watchdog,) = [e for e in entities if isinstance(e, Node)]
-    assert watchdog.node_executable == 'costmap_watchdog'
-    assert watchdog.condition.evaluate(context) is started
+    nodes = [e for e in entities if isinstance(e, Node)]
+    assert [n.node_executable for n in nodes] == ['costmap_watchdog', 'approach_guard']
+    for node in nodes:
+        assert node.condition.evaluate(context) is started
+
+
+@pytest.mark.parametrize('sim', ['true', 'false'])
+def test_approach_guard_enforces_in_sim_and_only_logs_on_the_boat(sim):
+    from launch.utilities import perform_substitutions
+    entities = description().entities
+    context = LaunchContext()
+    for entity in entities:
+        if isinstance(entity, DeclareLaunchArgument):
+            entity.execute(context)
+    context.launch_configurations['sim'] = sim
+    (guard,) = [e for e in entities
+                if isinstance(e, Node) and e.node_executable == 'approach_guard']
+    (overrides,) = [p for p in guard._Node__parameters if isinstance(p, dict)]
+    (value,) = [v for k, v in overrides.items()
+                if perform_substitutions(context, list(k)) == 'enforce']
+    assert perform_substitutions(context, list(value.value)) == sim

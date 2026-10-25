@@ -20,10 +20,16 @@
     meas:
       min_sigma_m: 0.10
       range_frac: 0.03
+      # Radial (depth) sigma depth_k * range^2, on top of the backend's covariance: ZED 2i
+      # (B 0.12 m, f ~525 px at HD720) with about 0.6 px disparity error in NEURAL_LIGHT on
+      # water: 0.25 m at 5 m, 1 m at 10 m, 4 m at 20 m. Fitted to 2026-10-25 replays.
+      depth_k: 0.01
       # Tangential term: static buoys stay static through the §8 envelope (bias 5 deg plus
       # extrinsic 3 deg, lag plus stamp offset 0.2 s) in the metamorphic suite.
       heading_sigma_deg: 3.0
-      lag_sigma_s: 0.25
+      # 0.5, not 0.25: the 4 Hz bursty FCU attitude (2026-10-25) holds the EKF heading up
+      # to 0.5 s old, and at 0.25 pole buoys at 20 m turned MOVING and changed ids.
+      lag_sigma_s: 0.5
       # A lag fakes velocity rho*lag*|dr/dt|, largest while the yaw rate reverses through
       # zero, where |r| is near zero. So the lag term uses the largest |r| of this window,
       # and the speed bound adds rho*lag_sigma_s*|dr/dt| (largest of the window, so it
@@ -82,7 +88,7 @@
       size_m: 24.0
       resolution: 0.15
       rate_hz: 5.0
-      max_extra_m: 0.5
+      max_extra_m: 0.1      # 2-sigma growth cap; 0.5 closed 2.4 m gates in sim
       horizon_s: 3.0
       step_s: 0.25
       gamma: 1.0

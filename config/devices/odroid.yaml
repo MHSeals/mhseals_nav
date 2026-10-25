@@ -4,7 +4,10 @@ requires: [mavros]
 args: {sim: 'false'}
 parts:
   # start_ekf:=false keeps odom.launch.py from starting a second set of EKFs (rv1-35).
-  odometry: {launch: odom.launch.py, args: {fcu: 'true', start_ekf: 'false'}, nodes: [robot_state_publisher]}
+  # with: the safety watchdogs start beside odometry on the boat itself, whoever starts it and
+  # whether or not an operator is linked; arming refuses without them (mhseals_testing preflight).
+  odometry: {launch: odom.launch.py, args: {fcu: 'true', start_ekf: 'false'},
+             nodes: [robot_state_publisher], with: [watchdogs]}
   ekf: {launch: ekf.launch.py, args: {ekf_startup_context: included},
         nodes: [ekf_local, ekf_global, navsat_transform]}
   mapping: {launch: slam.launch.py, nodes: [rtabmap]}
@@ -12,5 +15,7 @@ parts:
   navigation: {launch: navigation.launch.py, args: {command_mux: 'true'}, nodes: [bt_navigator],
                kind: commander}
   mission: {launch: task.launch.py, nodes: [run_task], kind: commander}
-  # Hold-only (operator link, geofence, FCU link): they ask the mux to hold and never release.
-  watchdogs: {launch: watchdogs.launch.py, nodes: [link_watchdog, fence_watchdog, fcu_watchdog]}
+  # Hold-only (operator link, geofence, FCU link, EKF inputs): they ask the mux to hold and
+  # never release.
+  watchdogs: {launch: watchdogs.launch.py,
+              nodes: [link_watchdog, fence_watchdog, fcu_watchdog, ekf_input_watchdog]}
