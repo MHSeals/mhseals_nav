@@ -190,6 +190,21 @@ ros2 run mhseals_testing boat_test --start-stack   # the flight controller is de
 
 The suite's characterization writes a Nav2 overlay with the measured velocity, acceleration, deceleration, and combined-axis limits; pass it as `navigation.launch.py params_file:=...`. Nav2 commands are SI velocities, so they need `calibrated_velocity_controller` in front of the normalized-effort PWM node (`boat_test --velocity-control`).
 
+### Tuning
+
+MPPI plans as if its command were the velocity. Tuning measures what sits in between and turns each part into a key by a rule. Steady plant differences (mass, drag, thrust) are absorbed by the velocity loop and need no Nav2 change; delay, noise and geometry do. `T = tau + L` per axis.
+
+| Measure | How | Parameter: rule |
+| --- | --- | --- |
+| Dead time `L` | Characterize yaw onsets, first-order-plus-dead-time fit | `wz_max`, `rotate_to_heading_angular_vel`: `yaw_tol / (2 T_yaw)`; fix latency first if `L` > 0.3 s |
+| Lag `tau` per axis | Controller steps, rise time / ln 9 | `vx_max`, `vy_max`: `D / (T (k/2 + 1))`, stop within `D` = 1 m; accelerations `v / (k T)`, `k` = 3 |
+| Neutral velocity SD `sigma` | Characterize neutral phase (wave floor) | stopped velocities at least `2 sigma`; velocity `kp` at most `0.0625 / (2 sigma)` (hardware owner) |
+| Odometry noise in the plan | `/cmd_vel_nav` sign changes | `temperature` up, `*_std` down, each std under its axis limit |
+| Rotation-centre offset `d` | Characterize yaw rows | xy goal tolerances at least `2 sigma_p + l + 1.6 d` (the final in-place turn starts inside them); in-place turns at most 0.3 rad/s while `d` > 0.08 m |
+| GPS SD `sigma_p` per fix tier, antenna offset `l` | 5 min moored per tier; tape | xy goal tolerances at least `2 sigma_p + l`; precise goals (docking) only at RTK fixed |
+
+The characterization's overlay takes the smaller of the measured limit and the rule (`nav2_rules` in mhseals_testing's `config/characterize.yaml`). Verify every change in crane_ml before the boat. The derivations, evidence and acceptance thresholds are in mhseals_testing `docs/tuning.tex` (`make tuning` in `docs/`).
+
 ### Development
 
 Develop inside the [`astro_dock`](https://github.com/1unarzDev/astro_dock) ROS container; its README covers setup and simulation connections. From the workspace root:

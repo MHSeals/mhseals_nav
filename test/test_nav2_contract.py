@@ -30,7 +30,9 @@ def test_omni_mppi_and_command_limits():
     assert mppi['rotate_to_heading_once'] is True
     assert mppi['rotate_to_heading_angular_vel'] <= mppi['wz_max']
     assert mppi['max_angular_accel'] <= mppi['az_max']
-    assert mppi['rotate_to_goal_heading'] is False
+    # Inside the active goal checker's xy tolerance the shim turns to the goal yaw; nothing
+    # else steers to it. Jazzy copies that tolerance into position_checker each cycle.
+    assert mppi['rotate_to_goal_heading'] is True
     smoother = config['velocity_smoother']['ros__parameters']
     # The smoother passes everything MPPI may command, sway included, and no more.
     assert smoother['max_velocity'] == [mppi['vx_max'], mppi['vy_max'], mppi['wz_max']]
@@ -101,6 +103,14 @@ def test_recovery_trees_do_not_command_blind_motion():
         assert not any(node.tag in ['Spin', 'BackUp', 'ClearEntireCostmap'] for node in root.iter())
         assert len(root.find('.//RecoveryNode')) == 2
         assert root.find('.//FollowPath') is not None
+
+
+def test_a_failed_replan_waits_without_failing_the_goal():
+    for name in ['nav_to_pose.xml', 'nav_replan_recov.xml']:
+        root = ET.parse(ROOT / 'mhseals_nav/behavior_trees' / name).getroot()
+        replan = root.find('.//RateController/RecoveryNode')
+        assert replan is not None and replan[1].tag == 'Wait'
+        assert any(n.tag.startswith('ComputePath') for n in replan[0].iter())
 
 
 def test_launch_responsibilities_and_velocity_output():
