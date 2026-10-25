@@ -6,7 +6,7 @@ import math
 import numpy as np
 import pytest
 
-from tracker_fixtures import CFG, fixed_pose, frame, ob
+from tracker_fixtures import CFG, fixed_pose, frame, ob, yawing_pose
 from mhseals_nav.track_filter import (
     MOTION_MOVING, MOTION_STATIC, MOTION_UNKNOWN, SOURCE_LIVE, SOURCE_PRIOR, TrackFilter)
 
@@ -63,6 +63,22 @@ def test_id_pass_beats_a_nearer_track_without_the_id():
     assert track_b.backend_id == 'b'
 
 
+def test_id_pass_tries_every_track_with_the_id():
+    f = TrackFilter(CFG)
+    run(f, lambda t: [ob('red_buoy', 5.0, 0.0, 'a')], 1.0)
+    (first,) = f.tracks
+    # Far away, the same backend id starts another track (ids are a hint, not authority).
+    t = run(f, lambda t: [ob('red_buoy', 5.0, 6.0, 'a')], 0.5, start=1.0)
+    second = next(tr for tr in f.tracks if tr.id != first.id)
+    hits = second.hits
+    # Listed first, the old track out of gate must not stop the id pass from the new one.
+    assert f.all.index(first) < f.all.index(second)
+    t += 1 / RATE
+    by_id = f.assoc['id']
+    f.step(frame(t, [ob('red_buoy', 5.0, 6.0, 'a')]), t, fixed_pose)
+    assert second.hits == hits + 1 and f.assoc['id'] == by_id + 1
+
+
 def test_gate_pass_prefers_the_nearest_pairs_globally():
     f = TrackFilter(CFG)
     run(f, lambda t: [ob('red_buoy', 5.0, 0.0), ob('red_buoy', 5.0, 2.0)], 1.0)
@@ -70,6 +86,17 @@ def test_gate_pass_prefers_the_nearest_pairs_globally():
     t = 1.0 + 1 / RATE
     f.step(frame(t, [ob('red_buoy', 5.0, 1.9), ob('red_buoy', 5.0, 0.1)]), t, fixed_pose)
     assert sorted((round(tr.x[1]), tr.id) for tr in f.tracks) == [(0, ids[0][1]), (2, ids[1][1])]
+
+
+@pytest.mark.parametrize('rng, gap', [(10.0, 2.0), (15.0, 3.0), (20.0, 4.0), (20.0, 2.0)])
+def test_second_same_class_buoy_beside_a_tracked_one_gets_its_own_track(rng, gap):
+    f = TrackFilter(CFG)
+    t = run(f, lambda t: [ob('red_buoy', rng, 0.0)], 2.0, noise=0.05)
+    # The neighbour comes into view: the first track takes its own observation, so it
+    # must not count against the neighbour's exclusion gate.
+    run(f, lambda t: [ob('red_buoy', rng, 0.0), ob('red_buoy', rng, gap)], 2.0, start=t,
+        noise=0.05)
+    assert sorted(round(tr.x[1] / gap) for tr in f.tracks) == [0, 1]
 
 
 def test_class_mismatch_does_not_associate():
@@ -85,14 +112,14 @@ def test_hysteresis_static_to_moving_and_back():
     run(f, lambda t: [ob('red_buoy', 5.0, 0.0)], 3.0)
     (track,) = f.tracks
     assert track.motion == MOTION_STATIC
-    n_move = cfg['class_groups']['buoy']['n_move']
-    # A buoy that starts drifting at 1 m/s: moving only after n_move consecutive updates.
+    move_s = cfg['class_groups']['buoy']['move_s']
+    # A buoy that starts drifting at 1 m/s: moving only after move_s of evidence.
     flips = []
     t = run(f, lambda t: [ob('red_buoy', 5.0 + 1.0 * (t - 3.0), 0.0)], 8.0, start=3.0)
     assert track.motion == MOTION_MOVING
     run(f, lambda t: [ob('red_buoy', 5.0 + 1.0 * 8.0, 0.0)], 20.0, start=t)
     assert track.motion == MOTION_STATIC
-    assert n_move > 1 and not flips
+    assert move_s > 1 / RATE and not flips
 
 
 def test_unknown_class_needs_n_unknown_min_hits():
@@ -161,8 +188,97 @@ def test_backend_velocity_is_used_when_enabled():
     assert track.x[2] == pytest.approx(1.0, abs=0.1)
 
 
+def test_coasting_static_track_holds_its_last_measured_position():
+    f = TrackFilter(CFG)
+    # Behind the camera, so the in-FOV miss rule does not drop it while it coasts.
+    t = run(f, lambda t: [ob('red_buoy', -8.0, 2.0)], 3.0)
+    (track,) = f.tracks
+    assert track.motion == MOTION_STATIC
+    track.x[2:] = (0.4, -0.3)          # a lag- or noise-induced velocity estimate
+    seen, P0 = track.seen_xy.copy(), track.P[0, 0]
+    assert seen == pytest.approx([-8.0, 2.0], abs=0.05)
+    t = run(f, lambda t: [], 10.0, start=t)
+    assert track.x[:2] == pytest.approx(seen, abs=1e-9)
+    assert track.seen_xy == pytest.approx(seen, abs=1e-9)
+    assert track.P[0, 0] > P0                       # uncertainty still grows
+    run(f, lambda t: [ob('red_buoy', -8.0, 2.0)], 1.0, start=t)
+    assert [tr.id for tr in f.tracks] == [track.id]
+
+
+def test_coasting_moving_track_still_predicts():
+    f = TrackFilter(CFG)
+    t = run(f, lambda t: [ob('yellow_target_boat', -8.0 - 0.8 * t, 2.0)], 3.0)
+    (track,) = f.tracks
+    x0 = track.x[0]
+    run(f, lambda t: [], 1.0, start=t)
+    assert track.x[0] == pytest.approx(x0 - 0.8, abs=0.15)
+
+
+def pause_then_cross(speed, pause=4.0, rng=10.0):
+    """Cross, pause long enough to turn STATIC, then cross again at ``speed``."""
+    def y(t):
+        return 0.8 * min(t, 2.0) + speed * max(t - 2.0 - pause, 0.0)
+    return lambda t: [ob('yellow_target_boat', rng, -3.0 + y(t))]
+
+
+@pytest.mark.parametrize('speed', [0.5, 0.65, 0.8])
+@pytest.mark.parametrize('rate', [10.0, 15.0, 30.0])
+def test_boat_that_pauses_then_crosses_turns_moving(speed, rate, monkeypatch):
+    monkeypatch.setitem(globals(), 'RATE', rate)
+    f = TrackFilter(CFG)
+    t = run(f, pause_then_cross(speed), 6.0, noise=0.05)
+    (track,) = f.tracks
+    assert track.motion == MOTION_STATIC          # the pause was long enough
+    moving_at = None
+    while t < 30.0 and moving_at is None:
+        t = run(f, pause_then_cross(speed), 0.5, start=t, noise=0.05)
+        if track.motion == MOTION_MOVING:
+            moving_at = t
+    assert moving_at is not None and moving_at - 6.0 <= 6.0, moving_at
+
+
+@pytest.mark.parametrize('rate', [10.0, 15.0, 30.0])
+def test_hysteresis_is_counted_in_seconds(rate, monkeypatch):
+    monkeypatch.setitem(globals(), 'RATE', rate)
+    f = TrackFilter(CFG)
+    t = run(f, lambda t: [ob('yellow_target_boat', 10.0, 0.0)], 1.0)
+    (track,) = f.tracks
+    static_s = CFG['class_groups']['boat']['static_s']
+    while track.motion != MOTION_STATIC:
+        t = run(f, lambda t: [ob('yellow_target_boat', 10.0, 0.0)], 1 / rate, start=t)
+    # Static evidence starts once the young bound is narrow enough; from then on the
+    # flip takes static_s of updates whatever the frame rate.
+    assert track.static_s == pytest.approx(static_s, abs=1.01 / rate)
+
+
+def reversal_yaw(rate=0.4, start=3.0, ramp=3.0):
+    """Yaw of a turn that reverses: +rate, a linear ramp to -rate, then -rate."""
+    ts = np.arange(0.0, 30.0, 1e-3)
+    r = rate * (1 - 2 * np.clip((ts - start) / ramp, 0, 1))
+    yaw = np.concatenate([[0.0], np.cumsum(r[:-1]) * 1e-3])
+    return lambda t: float(np.interp(t, ts, yaw))
+
+
+@pytest.mark.parametrize('lag', [0.2, 0.3])
+def test_young_boat_stays_moving_through_a_lagged_yaw_reversal(lag):
+    """A lag fakes rho*lag*dr/dt, largest where the yaw rate crosses zero (R3 in §8)."""
+    yaw = reversal_yaw()
+    pose_at = yawing_pose(yaw)
+    rng = np.random.default_rng(7)
+    f = TrackFilter(CFG)
+    motions = []
+    for k in range(int(10.0 * RATE)):
+        t = 1.5 + (k + 1) / RATE
+        world = np.array([8.0, -4.0 + 0.8 * (t - 1.5)])
+        c, s = math.cos(yaw(t - lag)), math.sin(yaw(t - lag))   # heading lags truth
+        local = np.array([[c, s], [-s, c]]) @ world + rng.normal(0, 0.05, 2)
+        f.step(frame(t, [ob('yellow_target_boat', *local)]), t, pose_at)
+        motions += [(t, tr.motion) for tr in f.tracks]
+    assert motions and all(m == MOTION_MOVING for t, m in motions if t > motions[0][0] + 2.0)
+
+
 def test_young_boat_track_does_not_turn_static():
     f = TrackFilter(CFG)
     run(f, lambda t: [ob('yellow_target_boat', 8 + 0.8 * t, 3.0)], 6.0, noise=0.05)
     (track,) = f.tracks
-    assert track.motion == MOTION_MOVING and track.n_static == 0
+    assert track.motion == MOTION_MOVING and track.static_s == 0

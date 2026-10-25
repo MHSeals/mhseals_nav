@@ -5,6 +5,7 @@ LookupError when TF cannot answer. Observations may be ``ObservationArray`` mess
 duck-types with the same field names.
 """
 
+from collections import deque
 from dataclasses import dataclass, field
 from fnmatch import fnmatch
 import math
@@ -37,12 +38,18 @@ class TrackState:
     hits: int = 0
     confirmed: bool = False
     speed_bound: float = 0.0
-    n_move: int = 0
-    n_static: int = 0
+    move_s: float = 0.0            # consecutive moving / static evidence (s)
+    static_s: float = 0.0
     hit_times: list = field(default_factory=list)
     fov_miss_since: float = None
     anchor: np.ndarray = None
     anchor_t: float = 0.0
+    seen_xy: np.ndarray = None     # position and covariance after the last measurement
+    seen_P: np.ndarray = None
+
+    def __post_init__(self):
+        if self.seen_xy is None:
+            self.seen_xy, self.seen_P = self.x[:2].copy(), self.P[:2, :2].copy()
 
 
 def stamp_of(header):
@@ -67,8 +74,12 @@ def cv_model(dt, q):
     return F, Q * q
 
 
-def speed_bound(x, P, cfg):
-    """k_sigma times the speed sigma along the velocity, plus the floor (§5.3)."""
+def speed_bound(x, P, cfg, lag_mps=0.0):
+    """k_sigma times the speed sigma along the velocity, plus the floor (§5.3).
+
+    ``lag_mps`` is the velocity a stamp lag can fake right now (rho*sigma_lag*|dr/dt|);
+    it adds to the filter's own sigma.
+    """
     v, Pvv = x[2:], P[2:, 2:]
     speed = float(np.hypot(*v))
     if speed < 1e-6:
@@ -76,6 +87,7 @@ def speed_bound(x, P, cfg):
     else:
         u = v / speed
         sigma = math.sqrt(max(float(u @ Pvv @ u), 0.0))
+    sigma = math.hypot(sigma, lag_mps)
     return cfg['k_sigma'] * sigma + cfg['floor_mps'], speed
 
 
@@ -89,6 +101,8 @@ class TrackFilter:
         self.last_stamp = -math.inf
         self.heading_samples = []   # (t, a, r, track_id), cleared at the start of step()
         self.assoc = {'id': 0, 'gate': 0}
+        self.yaw_rates = deque()    # (t, r, |r|, |dr/dt|) over meas.lag_window_s
+        self.lag_speed = 0.0        # sigma_lag * max |dr/dt|: per metre of range, this frame
         self._groups = {}
 
     @property
@@ -135,6 +149,24 @@ class TrackFilter:
         return value
 
     # ---------------------------------------------------------- measurement
+    def _lag_rates(self, t, yaw_rate):
+        """(max |r|, max |dr/dt|) over the last ``lag_window_s`` (§5.1 lag term).
+
+        A stamp lag tau offsets a static object across the bearing by rho*tau*r, so the
+        velocity it fakes is rho*tau*dr/dt: largest while r reverses through zero, where
+        |r| itself is near zero. The window holds both through the reversal and for as
+        long as the filter remembers the velocity the reversal faked.
+        """
+        meas, h = self.cfg['meas'], self.yaw_rates
+        if yaw_rate is not None:
+            old = next(((s, r) for s, r, _, _ in h if t - s <= meas['yaw_accel_dt']), None)
+            accel = abs(yaw_rate - old[1]) / (t - old[0]) if old and t > old[0] else 0.0
+            h.append((t, yaw_rate, abs(yaw_rate), accel))
+        while h and t - h[0][0] > meas['lag_window_s']:
+            h.popleft()
+        return (max((a for _, _, a, _ in h), default=0.0),
+                max((d for _, _, _, d in h), default=0.0))
+
     def _measurement(self, ob, R, p, c, v_cam, yaw_rate):
         """(z, Rz, kind) in the tracking frame; z has 4 entries when velocity is used."""
         meas = self.cfg['meas']
@@ -212,29 +244,38 @@ class TrackFilter:
         except LookupError:
             v_cam = np.zeros(3)
         self.last_stamp = t
+        # A coasting STATIC track does not move: its velocity is a noise estimate, and over
+        # its 900 s lifetime it would carry the disc and the course map off the buoy.
+        held = [(track, track.x[:2].copy()) for track in self.all
+                if track.confirmed and track.motion == MOTION_STATIC]
         for track in self.all:
             self.predict(track, t)
 
-        rows = [(ob, *self._measurement(ob, R, p, p, v_cam, yaw_rate or 0.0))
+        rate, accel = self._lag_rates(t, yaw_rate)
+        self.lag_speed = meas['lag_sigma_s'] * accel
+        rows = [(ob, *self._measurement(ob, R, p, p, v_cam, rate))
                 for ob in obs.observations]
         live = list(self.all)
         matched_obs, matched_tracks, pairs = set(), set(), []
-        # Id pass: the backend's own id wins over a nearer track without it.
+        # Id pass: the backend's own id wins over a nearer track without it. Several tracks
+        # can carry the id (a candidate restarted from it), so the nearest one in gate wins.
         for i, (ob, z, Rz, vel) in enumerate(rows):
             if not ob.backend_id:
                 continue
+            best = None
             for k, track in enumerate(live):
                 if k in matched_tracks or track.backend != obs.backend or \
                         track.backend_id != ob.backend_id or track.class_id != ob.class_id:
                     continue
                 gate = self._innovation(track, z, Rz, vel)
-                if gate[0] < self.cfg['gate_chi2_id']:
-                    pairs.append((i, k, gate, 'id'))
-                    matched_obs.add(i)
-                    matched_tracks.add(k)
-                break
+                if gate[0] < self.cfg['gate_chi2_id'] and (best is None or gate[0] < best[1][0]):
+                    best = (k, gate)
+            if best is not None:
+                pairs.append((i, best[0], best[1], 'id'))
+                matched_obs.add(i)
+                matched_tracks.add(best[0])
         # Gate pass: global order of increasing d2.
-        candidates, nearest = [], [math.inf] * len(rows)
+        candidates, d2s = [], []
         for i, (ob, z, Rz, vel) in enumerate(rows):
             if i in matched_obs:
                 continue
@@ -242,7 +283,7 @@ class TrackFilter:
                 if k in matched_tracks or not self._compatible(track, ob.class_id):
                     continue
                 gate = self._innovation(track, z, Rz, vel)
-                nearest[i] = min(nearest[i], gate[0])
+                d2s.append((i, k, gate[0]))
                 limit = self.cfg['gate_chi2_v'] if gate[4] else self.cfg['gate_chi2']
                 if gate[0] < limit:
                     candidates.append((gate[0], i, k, gate))
@@ -254,25 +295,35 @@ class TrackFilter:
             matched_tracks.add(k)
 
         for i, k, gate, how in pairs:
-            ob, z, _, _ = rows[i]
-            self._update(live[k], ob, obs.backend, z, gate, t, p, yaw_rate)
+            ob, z, Rz, _ = rows[i]
+            self._update(live[k], ob, obs.backend, z, Rz, gate, t, p, yaw_rate)
             if live[k].confirmed:
                 self.assoc[how] += 1
+        updated = {id(live[k]) for k in matched_tracks}
+        for track, xy in held:
+            if id(track) not in updated:
+                track.x[:2] = xy            # P keeps its predicted growth
+        # A tail outlier of an existing track must not seed its duplicate. Only tracks left
+        # unmatched count: one that took its own observation must not hide a neighbour.
+        nearest = [math.inf] * len(rows)
+        for i, k, d2 in d2s:
+            if k not in matched_tracks:
+                nearest[i] = min(nearest[i], d2)
         for i, (ob, z, Rz, vel) in enumerate(rows):
-            # A tail outlier of an existing track must not seed its duplicate.
             if i not in matched_obs and nearest[i] >= self.cfg['candidate']['exclusion_chi2']:
                 self._start(ob, obs.backend, z, Rz, vel, t)
         self._miss_in_fov(R, p, frame, live, matched_tracks, t)
         self.expire(max(now, t))
         return True
 
-    def _update(self, track, ob, backend, z, gate, t, c, yaw_rate):
+    def _update(self, track, ob, backend, z, Rz, gate, t, c, yaw_rate):
         d2, H, nu, S, _ = gate
         prior_xy = track.x[:2].copy()
         K = track.P @ H.T @ np.linalg.inv(S)
         track.x = track.x + K @ nu
         track.P = (np.eye(4) - K @ H) @ track.P
         track.P = (track.P + track.P.T) / 2
+        track.seen_xy, track.seen_P = track.x[:2].copy(), track.P[:2, :2].copy()
         alpha = self.cfg['score_alpha']
         track.score += alpha * (ob.score - track.score)
         size = np.array([ob.size.x, ob.size.y, ob.size.z])
@@ -281,7 +332,7 @@ class TrackFilter:
                 track.size + self.cfg['size_alpha'] * (size - track.size)
         track.z += self.cfg['size_alpha'] * (z[2] - track.z)
         track.hits += 1
-        track.last_seen = t
+        dt, track.last_seen = t - track.last_seen, t
         track.backend, track.backend_id = backend, ob.backend_id
         track.source = SOURCE_LIVE
         track.fov_miss_since = None
@@ -292,7 +343,7 @@ class TrackFilter:
                 track.confirmed = True
                 track.hit_times = []
             return
-        self._classify(track)
+        self._classify(track, dt, Rz, c)
         check = self.cfg['heading_check']
         if track.motion != MOTION_STATIC:
             track.anchor = None
@@ -312,23 +363,42 @@ class TrackFilter:
                 a = float((z[:2] - track.anchor) @ n) / rho
                 self.heading_samples.append((t, a, yaw_rate, track.id))
 
-    def _classify(self, track):
+    def _displaced(self, track, Rz):
+        """Return whether a STATIC track's estimate left its slow anchor beyond the noise.
+
+        Velocity alone misses a slow mover: its speed can sit between the release and
+        the bound for good. Displacement grows with time while the noise does not. Only
+        groups with ``move_chi2`` use it: a moored buoy's heading error (bias that turns
+        with the bearing, lag in turns) displaces it by metres at range.
+        """
+        chi2 = self._spec(track).get('move_chi2')
+        if track.anchor is None or not chi2:
+            return False
+        delta = track.x[:2] - track.anchor
+        S = Rz[:2, :2] + track.P[:2, :2]
+        return float(delta @ np.linalg.solve(S, delta)) > chi2
+
+    def _classify(self, track, dt, Rz, c):
+        """Hysteresis in seconds of consecutive evidence, so it does not depend on the rate."""
         spec, cfg = self._spec(track), self.cfg['motion']
-        bound, speed = speed_bound(track.x, track.P, cfg)
+        rho = float(np.hypot(*(track.x[:2] - c[:2])))
+        bound, speed = speed_bound(track.x, track.P, cfg, rho * self.lag_speed)
         track.speed_bound = bound
-        if speed > bound:
-            track.n_move, track.n_static = track.n_move + 1, 0
+        step = min(max(dt, 0.0), cfg['max_step_s'])
+        if speed > bound or self._displaced(track, Rz):
+            track.move_s, track.static_s = track.move_s + step, 0.0
         elif speed < cfg['release_frac'] * bound and bound <= cfg['static_bound_max_mps']:
             # A young track's wide bound would call anything static.
-            track.n_move, track.n_static = 0, track.n_static + 1
+            track.move_s, track.static_s = 0.0, track.static_s + step
         else:
-            track.n_move = track.n_static = 0
+            track.move_s = track.static_s = 0.0
         if track.motion == MOTION_UNKNOWN and self._prior_motion(track.class_id) == \
                 MOTION_UNKNOWN and track.hits < cfg['n_unknown_min']:
             return
-        if track.motion != MOTION_MOVING and track.n_move >= spec['n_move']:
+        eps = 1e-6
+        if track.motion != MOTION_MOVING and track.move_s >= spec['move_s'] - eps:
             track.motion = MOTION_MOVING
-        elif track.motion != MOTION_STATIC and track.n_static >= spec['n_static']:
+        elif track.motion != MOTION_STATIC and track.static_s >= spec['static_s'] - eps:
             track.motion = MOTION_STATIC
 
     def _start(self, ob, backend, z, Rz, velocity, t):
