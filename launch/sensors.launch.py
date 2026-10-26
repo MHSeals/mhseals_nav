@@ -4,7 +4,6 @@ from launch.substitutions import LaunchConfiguration, PathJoinSubstitution
 
 from launch_ros.actions import Node
 from launch_ros.substitutions import FindPackageShare
-
 from mhseals_nav import boat_network
 from mhseals_nav.endpoint_configuration import (
     from_launch as endpoint_from_launch, LAYER_ARGUMENTS as ENDPOINT_LAYERS, UNSET_GCS)
@@ -24,13 +23,29 @@ def launch_boolean(value):
     return normalized in ('true', '1')
 
 
+def lidar_smear_enabled():
+    """Read the sim lidar smear switch from config/lidar_smear.yaml (default off)."""
+    # Imported here: tests exec this file's functions without its module-level imports.
+    import os
+
+    from ament_index_python.packages import get_package_share_directory
+    import yaml
+    path = os.path.join(get_package_share_directory('mhseals_nav'), 'config', 'lidar_smear.yaml')
+    with open(path) as f:
+        return bool(yaml.safe_load(f)['enabled'])
+
+
 def sensor_nodes(context):
     endpoints = endpoint_from_launch(context)
     sim = launch_boolean(LaunchConfiguration('sim').perform(context))
     ignored = LaunchConfiguration('sensors_ignore').perform(context).split(',')
     if sim:
-        return [Node(package='ros_tcp_endpoint', executable='default_server_endpoint',
-                     output='screen', parameters=[endpoints.unity_parameters])]
+        smear = lidar_smear_enabled()
+        endpoint = Node(package='ros_tcp_endpoint', executable='default_server_endpoint',
+                        output='screen', parameters=[endpoints.unity_parameters],
+                        remappings=[('/points', '/points/instant')] if smear else [])
+        return [endpoint] + ([Node(package='mhseals_nav', executable='lidar_smear',
+                                   output='screen')] if smear else [])
     if 'lidar' in [name.strip() for name in ignored]:
         return []
     selected = LaunchConfiguration('lidar_params_file').perform(context)

@@ -87,6 +87,7 @@ The JetPack 5 / Foxy camera host lives on the `legacy/jp5-foxy` branch.
 #### LiDAR relay and markers
 
 - `sensors.launch.py` also starts `lidar_relay`, which downsamples the cloud and republishes `/points` with one reliable writer for Nav2 and RViz. Stop older viewer relays to avoid duplicates.
+- In sim, `enabled: true` in `config/lidar_smear.yaml` smears crane's instantaneous scans over a 0.1 s VLP16 sweep with the true motion (`lidar_smear`), so the relay's deskew can be checked.
 - Use RViz's `MarkerArray` display for `/detections/markers`; it shows outlines and confidence in `map`.
 
 ### Mapping and rates
@@ -148,7 +149,7 @@ Heading comes from the calibrated external compass (fixed-yaw magcal) with the i
 
 `config/fcu/blastoise_gnss_proposal.param` holds the GNSS values with their sources.
 
-`config/fcu/odom-100hz.proposed.param` (not yet applied) raises `SCHED_LOOP_RATE` to 200 so the FCU accepts the 100 Hz `ATTITUDE_QUATERNION` request behind `/imu/raw`, with the gyro filter, a persistent `SR0_EXTRA1` fallback and the Rover features we do not use; each line gives the old value and why.
+`config/fcu/odom-100hz.proposed.param` (not yet applied) raises `SCHED_LOOP_RATE` to 200 so the FCU accepts the 100 Hz `ATTITUDE_QUATERNION` request behind `/imu/raw`, with the gyro filter and a persistent `SR0_EXTRA1` fallback; `fcu-cleanup.proposed.param` separately turns off the Rover features we do not use. Each line gives the old value and why.
 
 ### Tasks
 
