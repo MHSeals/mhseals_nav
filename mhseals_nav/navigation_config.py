@@ -239,9 +239,62 @@ def typed_like(base, limits, path=(), keep_sign=True):
     return result
 
 
-def merge_limits(base, limits):
-    """Overlay limits onto base, recompute derived keys and warn about overlay values that did not stick."""
-    limits = typed_like(base, limits)
+def validate_ceilings(ceilings):
+    """Ceilings must map names to positive finite numbers: a NaN, zero or text bound fails."""
+    if not isinstance(ceilings, dict):
+        raise ValueError('ceilings: expected mapping')
+    for key, value in ceilings.items():
+        if (isinstance(value, bool) or not isinstance(value, (int, float))
+                or not isfinite(value) or value <= 0):
+            raise ValueError(f'ceilings.{key}: required positive finite number, got {value!r}')
+    return ceilings
+
+
+def load_ceilings(path):
+    """
+    Strictly load and validate config/nav2_ceilings.yaml.
+
+    A missing file would lift every bound.
+    """
+    if not Path(path).is_file():
+        raise FileNotFoundError(f'Navigation ceilings file not found: {path}')
+    return validate_ceilings(load_overlay(path, strict=True))
+
+
+def within_ceilings(ceilings, limits, path=(), strict=False):
+    """
+    Copy of limits without the values whose magnitude is above their `ceilings` entry.
+
+    A value is bounded by the `ceilings` entry of the same key name.
+
+    ceilings maps a limit name (vx_max, az_max, and the magnitude of vx_min, ax_min, ...) to the
+    most the boat may be told, so a typo like 5.0, -5.0 or 1e6 cannot reach the controller:
+    strict raises, otherwise the value is dropped and the base kept.
+    """
+    result = {}
+    for key, value in limits.items():
+        if isinstance(value, dict):
+            result[key] = within_ceilings(ceilings, value, path + (key,), strict)
+        elif (key in ceilings and isinstance(value, (int, float)) and not isinstance(value, bool)
+              and abs(value) > ceilings[key]):
+            location = '.'.join(path + (key,))
+            if strict:
+                raise ValueError(
+                    f'{location} = {value!r}: magnitude above the ceiling {ceilings[key]!r}')
+            log.error('Ignoring overlay %s = %r: magnitude above the ceiling %r',
+                      location, value, ceilings[key])
+        else:
+            result[key] = value
+    return result
+
+
+def merge_limits(base, limits, ceilings=None):
+    """
+    Overlay limits onto base, recompute derived keys and warn about overlay values that did not stick.
+
+    ceilings (config/nav2_ceilings.yaml) bounds the overlay's maxima; None means unbounded.
+    """
+    limits = within_ceilings(ceilings or {}, typed_like(base, limits))
     result = deep_merge(deepcopy(base), limits)
     controller = result.get('controller_server', {}).get('ros__parameters', {})
     name = mppi_controller(controller, legacy=True)
@@ -334,7 +387,8 @@ def validate_navigation_base(base):
             raise ValueError('FollowPath.time_steps: required positive integer')
 
 
-def validated_merge_limits(base, limits):
+def validated_merge_limits(base, limits, ceilings=None):
+    """Validate, refuse values beyond the ceilings, then lower."""
     validate_navigation_overlay(base, limits)
 
     def normalized(template, value):
@@ -348,7 +402,8 @@ def validated_merge_limits(base, limits):
         if isinstance(template, int) and not isinstance(template, bool):
             return int(value)
         return value
-    return lower_navigation(base, normalized(base, limits))
+    ceilings = validate_ceilings(ceilings or {})
+    return lower_navigation(base, within_ceilings(ceilings, normalized(base, limits), strict=True))
 
 
 def lower_navigation(base, explicit):
