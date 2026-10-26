@@ -144,6 +144,39 @@ def test_unreadable_fence_file_holds(tmp_path, monkeypatch):
     assert dog.poly is None and at(dog, 0.0, 50.0, 25.0)
 
 
+STATE_KEYS = {'valid', 'frame', 'points', 'margin_m', 'outward_angle_deg', 'outward_speed_mps',
+              'reason', 'error', 'stamp_ns'}
+
+
+def test_state_of_a_map_fence_is_its_points():
+    dog = FenceWatchdog(MAP)
+    state = dog.state(0.0, 7)
+    assert set(state) == STATE_KEYS
+    assert state['valid'] and state['frame'] == 'map'
+    assert state['points'] == BOX and state['stamp_ns'] == 7 and not state['error']
+    assert state['margin_m'] == CFG['margin_m']
+    assert state['reason'] == 'position missing or stale'
+    at(dog, 0.0, 99.0, 25.0)
+    assert dog.state(0.0)['reason'] == 'within the margin heading outward'
+    assert json.loads(json.dumps(state)) == state
+
+
+def test_state_without_a_fence_is_invalid():
+    state = FenceWatchdog(dict(MAP, fence_points=[])).state(0.0)
+    assert set(state) == STATE_KEYS
+    assert not state['valid'] and state['points'] is None and state['error']
+
+
+def test_state_of_a_lat_lon_fence_is_its_raw_lat_lon_whatever_the_position():
+    """No map copy: the TUI checks goals in lat/lon (toLL), so a rotated map cannot shift it."""
+    points = [42.0, -71.0, 42.0, -70.999, 42.001, -70.999, 42.001, -71.0]
+    dog = FenceWatchdog(dict(CFG, fence_frame='latlon', fence_points=points))
+    for state in (dog.state(0.0), dog.state(100.0)):         # no fix yet, then a stale one
+        assert set(state) == STATE_KEYS and state['valid'] and state['frame'] == 'latlon'
+        assert state['points'] == points
+        dog.position(0.0, 42.0005, -70.9995)
+
+
 def test_back_inside_never_releases():
     dog = FenceWatchdog(MAP)
     assert at(dog, 0.0, 120.0, 25.0)
@@ -157,6 +190,7 @@ def test_node_holds_outside_a_map_fence():
     from nav_msgs.msg import Odometry
     from rclpy.executors import SingleThreadedExecutor
     from rclpy.parameter import Parameter
+    from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
     from std_msgs.msg import String
     from ros_domain import require_isolated_domain
     from watchdog_cycle import flip_twice
@@ -212,5 +246,23 @@ def test_node_holds_outside_a_map_fence():
         assert {g['op'] for g in got} == {'hold'}
         assert {g['cause'] for g in got} == {'geofence'}
         assert {g['by'] for g in got} == {'fence_watchdog'} and all(g['token'] for g in got)
+
+        # The fence it enforces is latched on fence_topic: a late subscriber gets it.
+        fences = []
+        latched = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL,
+                             reliability=ReliabilityPolicy.RELIABLE)
+        drive(50.0, 1.2)
+        probe.create_subscription(String, CFG['fence_topic'],
+                                  lambda m: fences.append(json.loads(m.data)), latched)
+        drive(50.0, 1.0, until=lambda: fences)
+        assert fences and fences[0]['valid'] and fences[0]['points'] == BOX
+
+        # A failing publish never stops the holds.
+        def broken(*_, **__):
+            raise ValueError('boom')
+        dog.logic.state = broken
+        got.clear()
+        drive(101.0, 3.0, until=lambda: len(got) >= 2)
+        assert len(got) >= 2
     finally:
         rclpy.try_shutdown()

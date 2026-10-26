@@ -5,6 +5,10 @@ polygon in lat/lon (the map origin moves with every start, navsat wait_for_datum
 or in map metres; fence_file, the day's course area, overrides the package YAML. Position
 comes from the EKF (/gps/filtered for lat/lon, /odom/global for map), heading and velocity
 from /odom/global. No valid fence, or no fresh position or odometry, holds too.
+
+It also publishes the fence it enforces on fence_topic (latched JSON, see ``state``): the raw
+polygon in its own frame and the margin rules, so the TUI's goal gates check goals against this
+one source (a lat/lon fence in lat/lon, through navsat's toLL, never a translated copy).
 """
 
 from array import array
@@ -79,6 +83,22 @@ class FenceWatchdog(HoldGate):
         c, s = math.cos(yaw), math.sin(yaw)
         self.yaw, self.v, self.motion_at = yaw, (vx * c - vy * s, vx * s + vy * c), now
 
+    def state(self, now, stamp_ns=0):
+        """Return what fence_topic carries: the raw fence it enforces and its margin rules.
+
+        Always the same keys. ``frame`` is latlon ([lat, lon, ...]; a reader projects with
+        ``project`` from the first vertex, as here) or map ([x, y, ...]); ``points`` is the
+        configured flat list when ``valid``, else None with ``error`` saying why. ``reason`` is
+        the hold reason now ('' while all is well); ``stamp_ns`` the node's clock. A reader
+        treats a message older than three periods (3 / fence_rate_hz) as no fence.
+        """
+        cfg, valid = self.cfg, self.poly is not None
+        return {'valid': valid, 'frame': self.frame,
+                'points': [float(v) for v in cfg['fence_points']] if valid else None,
+                'margin_m': cfg['margin_m'], 'outward_angle_deg': cfg['outward_angle_deg'],
+                'outward_speed_mps': cfg['outward_speed_mps'], 'reason': self.reason(now),
+                'error': '' if valid else 'no valid fence configured', 'stamp_ns': stamp_ns}
+
     def reason(self, now):
         cfg = self.cfg
         if self.poly is None:
@@ -129,16 +149,30 @@ def load_fence(cfg):
 
 
 def node_class():
+    import json
     import time
     from nav_msgs.msg import Odometry
-    from rclpy.qos import qos_profile_sensor_data
+    from rclpy.qos import DurabilityPolicy, qos_profile_sensor_data, QoSProfile, ReliabilityPolicy
     from sensor_msgs.msg import NavSatFix, NavSatStatus
+    from std_msgs.msg import String
 
     def logic(cfg):
         return FenceWatchdog(load_fence(cfg))
 
     def subscribe(node):
         cfg, dog = node.logic.cfg, node.logic
+        latched = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL,
+                             reliability=ReliabilityPolicy.RELIABLE)
+        fence = node.create_publisher(String, cfg['fence_topic'], latched)
+
+        def publish_fence():     # its own timer: a failure here never touches the holds
+            try:
+                state = dog.state(time.monotonic(), node.get_clock().now().nanoseconds)
+                fence.publish(String(data=json.dumps(state)))
+            except Exception as error:      # noqa: BLE001 - logged, the hold timer goes on
+                node.get_logger().error(f'fence publish failed: {error}',
+                                        throttle_duration_sec=10.0)
+        node.create_timer(1.0 / cfg['fence_rate_hz'], publish_fence)
         if dog.poly is None:
             node.get_logger().error(f"no valid fence (fence_file {cfg['fence_file']!r}): "
                                     'autonomy will be held')
