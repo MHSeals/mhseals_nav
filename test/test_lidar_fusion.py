@@ -308,7 +308,7 @@ def test_held_ratio_decays_to_stereo_as_an_ar1_bias_for_two_seconds():
 
 
 # ------------------------------------------------------------ extrinsic
-def fake_samples(est, w, c=(0, 0, 0), tau=0.0, n=60, seed=1, noise=True, h=12.0):
+def fake_samples(est, w, c=(0, 0, 0), tau=0.0, n=60, seed=1, noise=True, h=12.0, keyed=True):
     rng = np.random.default_rng(seed)
     fx, fy, cx, cy = K
     for k in range(n):
@@ -323,7 +323,14 @@ def fake_samples(est, w, c=(0, 0, 0), tau=0.0, n=60, seed=1, noise=True, h=12.0)
                v1=cy + fy * y + h / 2)
         cl = NS(uc=cx + fx * math.tan(math.atan(x) + r_az),
                 vc=cy + fy * math.tan(math.atan(y) + r_el), rho=Z)
-        est.add(k * 0.25, str(k), b, cl, ctx(), yaw_rate)
+        est.add(k * 0.25, str(k) if keyed else '', b, cl, ctx(), yaw_rate)
+
+
+def test_key_less_samples_stay_separate_objects_once_the_window_is_full():
+    est = lf.ExtrinsicEstimate(CFG['extrinsic'])
+    fake_samples(est, (0, 0, 0), n=2 * CFG['extrinsic']['window_n'], keyed=False)
+    keys = [s[3] for s in est.samples]
+    assert len(est.samples) == CFG['extrinsic']['window_n'] and len(set(keys)) == len(keys)
 
 
 def test_extrinsic_fit_recovers_rotation_translation_and_time():
@@ -384,8 +391,11 @@ def three_buoys(az_deg, el_deg):
 
 
 def test_a_few_buoys_own_biases_raise_no_alarm_but_3_deg_pitch_does():
-    """Per-buoy biases at the sim E0 worst spread (S6) stay quiet. 3 deg of pitch on the
-    same three buoys raises ERROR: scaling the SE by sqrt(N / objects) hid it (S4)."""
+    """Per-buoy biases at the sim E0 worst spread (S6) stay quiet.
+
+    3 deg of pitch on the same three buoys raises ERROR: scaling the SE by
+    sqrt(N / objects) hid it (S4).
+    """
     assert three_buoys((0.5, -0.3, 0.4), (0.5, -0.4, 0.2)).level == lf.ExtrinsicEstimate.OK
     assert three_buoys((0, 0, 0), (-3, -3, -3)).level == lf.ExtrinsicEstimate.ERROR
 
