@@ -6,11 +6,16 @@ the sim's would. It checks the task logic end to end: every stage in succession,
 search when things are out of view, and no stop-and-go between gates.
 """
 
+from fnmatch import fnmatch
 import importlib.util
 import json
 import math
+import os
 from pathlib import Path
+import subprocess
+import sys
 
+from mhseals_nav.navigation_config import load_strict
 from mhseals_nav.tasks.host import config_path, load_params
 from mhseals_nav.tasks.tracks import Track
 import pytest
@@ -53,8 +58,30 @@ class Goal:
             self.done, self.status = True, 'CANCELED'
 
 
+TRACKER = load_strict((Path(__file__).resolve().parents[1] / 'config/tracker.yaml').read_text(
+    encoding='utf-8'), 'tracker.yaml')['/**']['ros__parameters']
+
+
+def hold_over(label):
+    """Return how long (s) the object tracker keeps a track of ``label`` after its last sighting.
+
+    Its timeout for the class group's prior motion: a buoy is STATIC (900 s); a class
+    of no group (banners, light beacons) stays UNKNOWN when seen from beyond ~9 m, so it
+    goes 10 s after it leaves the view (test_a_marker_seen_from_afar_stays_unknown_and_goes_soon in
+    test_track_filter); a boat 3 s.
+    """
+    groups = TRACKER['class_groups']
+    group = next((g for g, spec in groups.items() if g != 'unknown' and any(
+        fnmatch(label, p) for p in spec['match'])), 'unknown')
+    return TRACKER['timeout'][groups[group]['prior']]
+
+
 class Course:
-    """A boat that drives Nav2 routes at ``speed`` and a camera with a cone of view."""
+    """A boat that drives Nav2 routes at ``speed`` and a camera with a cone of view.
+
+    The tracks it hands the host are the object tracker's: everything seen, until the
+    tracker's hold-over for its class runs out (``hold_over``).
+    """
 
     def __init__(self, params, dt=0.5, speed=1.0, hfov=math.radians(110), range_m=20.0,
                  course=COURSE, host=True):
@@ -113,11 +140,11 @@ class Course:
 
     def look(self):
         x, y, yaw = self.pose
-        for label, ox, oy in self.course:
+        for i, (label, ox, oy) in enumerate(self.course):
             bearing = math.atan2(oy - y, ox - x) - yaw
             if (math.dist((ox, oy), (x, y)) <= self.fov[1]
                     and abs(math.atan2(math.sin(bearing), math.cos(bearing))) <= self.fov[0] / 2):
-                self.seen[(label, ox, oy)] = True  # the tracker keeps static tracks
+                self.seen[(i, label, ox, oy)] = self.now
 
     def step(self, now):
         """Move the boat on to ``now``; return its pose and the tracks seen so far."""
@@ -128,7 +155,8 @@ class Course:
             self.stops += 1
         self.look()
         return self.pose, [Track(label, x, y, 0.9, None, True, False, str(i))
-                           for i, (label, x, y) in enumerate(self.seen)]
+                           for (i, label, x, y), at in self.seen.items()
+                           if self.now - at <= hold_over(label)]
 
     def run(self, seconds=1800.0):
         for tick in range(int(seconds / self.dt)):
@@ -142,6 +170,28 @@ class Course:
         """List the trees' own events: no goals, decisions or the host's start and finish."""
         return [event for event, _ in self.events
                 if event not in ('goal', 'decision', 'task_started', 'home', 'task_finished')]
+
+
+NO_ROS = """
+import importlib.abc, sys
+class NoRos(importlib.abc.MetaPathFinder):
+    def find_spec(self, name, path=None, target=None):
+        if name.split('.')[0] in ('ament_index_python', 'rclpy'):
+            raise ModuleNotFoundError(name)
+sys.meta_path.insert(0, NoRos())
+from mhseals_nav.tasks.host import config_path, load_params, MissionHost
+print(config_path('mission_2026.yaml'))
+print(sorted(load_params('mission', config_path('mission_2026.yaml'))['tasks']))
+"""
+
+
+def test_the_host_finds_its_config_with_no_ros_on_the_host():
+    """The fast sim imports the host on a bare host: no ament index, no rclpy."""
+    env = {**os.environ, 'PYTHONPATH': os.pathsep.join(sys.path)}
+    out = subprocess.run([sys.executable, '-c', NO_ROS], env=env, capture_output=True,
+                         text=True, check=True).stdout.splitlines()
+    assert out[0].endswith('/config/tasks/mission_2026.yaml')  # the source tree's
+    assert 'docking' in out[1]  # and it read
 
 
 def mission(path):
@@ -192,13 +242,18 @@ def test_full_mission_without_a_layout_searches_and_recognises_its_way():
 # crane_ml course-gen seed 1 (2026 rules) in the start frame: test/fixtures/course_2026_s1.json.
 ELEMENTS_2026 = json.loads(
     (Path(__file__).parent / 'fixtures/course_2026_s1.json').read_text())['elements']
-COURSE_2026 = [tuple(e[:3]) for e in ELEMENTS_2026]
+SEED_2026 = [tuple(e[:3]) for e in ELEMENTS_2026]
+# Seed 1 with a boat in green slip 1 (centre 1.2 m out from banner_1, as the far pier's
+# boat stands from its banner_2): the run sees it only at the start look, so docking
+# starts on remembered slips and must find it taken at the staging pose.
+SLIP_1_BOAT = ('boat', 4.563, 11.99)
+COURSE_2026 = SEED_2026 + [SLIP_1_BOAT]
 SWAP = {'red_pole_buoy': 'green_pole_buoy', 'green_pole_buoy': 'red_pole_buoy',
         'red_buoy': 'green_buoy', 'green_buoy': 'red_buoy'}
 # The same course with side S on the other side: mirrored across the start line, the
 # gates' colours swapped so red stays to port, lights and banners as they were.
 MIRRORED_2026 = [(SWAP.get(label, label) if role == 'gate' else label, x, -y)
-                 for label, x, y, _task, role in ELEMENTS_2026]
+                 for label, x, y, _task, role in ELEMENTS_2026 + [[*SLIP_1_BOAT, '', '']]]
 
 
 @pytest.mark.parametrize('course, side', [(COURSE_2026, 1), (MIRRORED_2026, -1)],
@@ -219,10 +274,11 @@ def test_full_2026_mission_finds_and_completes_every_task_by_search(course, side
     assert skipped == ['supply_drop'], decisions
     assert 'supply_drop: capability off (water_gun, ball_dropper)' in decisions
     assert names.count('stage_completed') == 5
-    # Marina: the lowest-numbered free green slip is N3, banner_1 (truth 3.39, 12.84).
+    # Marina: green slip 1 holds a boat, so the lowest-numbered free green slip is
+    # slip 2 (banner_2, truth 2.20, 11.20).
     docked = next(d for e, d in world.events if e == 'docked')
-    assert docked['bay_number'] == 1 and docked['bay_colour'] == 'green'
-    assert docked['bay'] == pytest.approx((3.39, side * 12.842))
+    assert docked['bay_number'] == 2 and docked['bay_colour'] == 'green'
+    assert docked['bay'] == pytest.approx((2.199, side * 11.2))
     # Debris: both green beacons circled, and the debris positions reported.
     assert sum(1 for g in world.goals if g.why.startswith('round the beacon')) >= 4
     reported = {tuple(d['position']) for e, d in world.events if e == 'debris'}
@@ -234,6 +290,102 @@ def test_full_2026_mission_finds_and_completes_every_task_by_search(course, side
     assert math.dist(started['pose'][:2], (48.0, side * 40.0)) < 3.0
     assert names[-2:] == ['returned_home', 'stage_completed']
     assert elapsed < 600
+
+
+@pytest.mark.parametrize('landmarks', [True, False], ids=['remembered', 'forgotten'])
+def test_the_marina_found_at_the_start_is_docked_at_field_speed(landmarks):
+    """At 0.4 m/s the marina, seen at the start look, is docked at ~10 min.
+
+    The tracker has dropped its banners and lights 10 s after they left the view
+    (``hold_over``), so only the host's landmark memory keeps the slips: without it,
+    docking fails.
+    """
+    params = mission('mission_2026.yaml')
+    if not landmarks:
+        params['docking'].pop('landmarks')
+    world = Course(params, course=COURSE_2026, speed=0.4)
+    outcome, _ = world.run()
+    docked = [d for e, d in world.events if e == 'docked']
+    assert outcome == 'SUCCESS'
+    if landmarks:
+        # The boat in slip 1 was forgotten by docking: slip 1 was chosen from memory,
+        # then found taken at its staging pose.
+        assert [(d['bay_colour'], d['bay_number']) for d in docked] == [('green', 2)]
+        assert 'green slip 2: the chosen one is not free' in [
+            d['reason'] for e, d in world.events if e == 'decision']
+    else:
+        assert docked == [] and ('stage_skipped', {'stage': 'docking'}) in [
+            (e, {'stage': d.get('stage')}) for e, d in world.events if e == 'stage_skipped']
+
+
+class Changing(Course):
+    """A course that changes (``change``: old element -> new) as the boat lines up on a slip."""
+
+    def __init__(self, params, change, **kwargs):
+        super().__init__(params, **kwargs)
+        self.change = change
+
+    def send(self, route, precise=False, quiet=False, why='', reverse=None):
+        if why.startswith('line up on') and self.change:
+            self.course = [self.change.get(e, e) for e in self.course]
+            self.course += [new for old, new in self.change.items() if old is None]
+            self.change = None
+        return super().send(route, precise, quiet, why, reverse)
+
+
+GREEN_1 = ('green_light_beacon', 3.654, 13.206)
+
+
+@pytest.mark.parametrize('change', [{None: SLIP_1_BOAT},
+                                    {GREEN_1: ('red_light_beacon', *GREEN_1[1:])}],
+                         ids=['a-boat-moves-in', 'the-light-turns-red'])
+def test_a_slip_taken_while_the_boat_lines_up_is_not_entered(change):
+    """Slip 1 is free and green when docking starts, then not as the boat lines up on it.
+
+    At the staging pose, with the slip in view, the choice is made again: the boat
+    lines up on green slip 2 instead and docks there, never driving into slip 1.
+    """
+    world = Changing(mission('mission_2026.yaml'), change, course=SEED_2026)
+    outcome, _ = world.run()
+    docked = [(d['bay_colour'], d['bay_number']) for e, d in world.events if e == 'docked']
+    slips = [d['reason'] for e, d in world.events if e == 'decision' and d['kind'] == 'slip']
+    assert outcome == 'SUCCESS' and docked == [('green', 2)], slips
+    assert slips == ['green slip 1', 'green slip 2: the chosen one is not free']
+    berths = [g.route[-1][:2] for g in world.goals if g.why == 'slide into the bay']
+    slip_1 = (3.39 + 1.3 * 0.81, 12.842 - 1.3 * 0.59)  # its berth, roughly
+    assert berths and all(math.dist(b, slip_1) > 1.5 for b in berths)
+
+
+def test_a_failed_mandatory_task_still_goes_home():
+    """With no channel to pass, the run still goes home, and fails.
+
+    The mandatory first task fails; the exit runs all the same.
+    """
+    params = mission('mission_crane.yaml')
+    params['nav_channel']['time_limit'] = 60.0
+    world = Course(params, course=[o for o in COURSE if 'pole' not in o[0]])
+    outcome, _ = world.run()
+    decisions = [d['reason'] for e, d in world.events if e == 'decision']
+    assert outcome == 'FAILURE' and 'course failed: on to return_home' in decisions
+    assert world.names()[-2:] == ['returned_home', 'stage_completed']
+    started = [d['stage'] for e, d in world.events if e == 'stage_started']
+    assert started == ['nav_channel', 'return_home']
+
+
+def test_the_host_hands_the_trees_its_actuators_and_none_is_on_by_default():
+    from mhseals_nav.tasks.actuators import Unavailable
+    from mhseals_nav.tasks.behaviours import Deliver
+    params = mission('mission_2026.yaml')
+    world = Course(params, course=COURSE_2026)
+    assert all(isinstance(a, Unavailable) for a in world.host.actuators.values())
+    assert sorted(world.host.actuators) == ['ball_dropper', 'horn', 'water_gun']
+    gun = object()
+    params['capabilities'] = dict(params['capabilities'], water_gun=True)
+    host = MissionHost('mission', params, world, world.sink, lambda: world.now,
+                       actuators={'water_gun': gun, 'ball_dropper': object()})
+    delivers = [b for b in host.tree.root.iterate() if isinstance(b, Deliver)]
+    assert delivers and all(d.actuator is gun for d in delivers)
+    assert isinstance(host.actuators['ball_dropper'], Unavailable)  # given, but off
 
 
 def test_a_short_run_skips_the_task_worth_least_per_second_and_still_gets_out():

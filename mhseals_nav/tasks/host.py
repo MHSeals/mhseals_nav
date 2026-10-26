@@ -11,9 +11,11 @@ The caller supplies the world each tick (``tick(pose, tracks, fov)``) and the ou
   sink       ``sink(payload)``: every task_events/1 dict, as /task/events carries it
   clock      ``clock()`` -> seconds
 
-Optional: ``status_sink(dict)`` gets mission_status/1 (on change, at most 5 Hz, and at
-1 Hz), ``hypotheses_sink(dict)`` task_hypotheses/1 at 1 Hz, and ``on_tick(now)`` runs
-just before the tree ticks (the node feeds the thruster-health check from it).
+Optional: ``actuators`` {capability: actuator} (tasks/actuators.py; only those the
+``capabilities`` YAML turns on are used), ``status_sink(dict)`` gets mission_status/1
+(on change, at most 5 Hz, and at 1 Hz), ``hypotheses_sink(dict)`` task_hypotheses/1 at
+1 Hz, and ``on_tick(now)`` runs just before the tree ticks (the node feeds the
+thruster-health check from it).
 """
 
 import math
@@ -21,6 +23,7 @@ from pathlib import Path
 
 from mhseals_nav.navigation_config import load_strict
 from mhseals_nav.tasks import load_config, tracks as track_memory
+from mhseals_nav.tasks.actuators import fitted
 from mhseals_nav.tasks.conditions import Conditions
 from mhseals_nav.tasks.recognition import Recogniser
 from mhseals_nav.tasks.search import Coverage, load_config as load_search
@@ -33,12 +36,17 @@ OUTCOMES = ('SUCCESS', 'FAILURE', 'TIMEOUT', 'PREEMPTED', 'REFUSED')
 
 def config_path(name):
     """Return a task YAML's path in the installed share, else in this source tree."""
+    path = None
     try:
         from ament_index_python.packages import (get_package_share_directory,
                                                  PackageNotFoundError)
-        path = Path(get_package_share_directory('mhseals_nav')) / 'config/tasks' / name
-    except (ImportError, PackageNotFoundError):
-        path = None
+    except ImportError:  # no ROS on this host: the source tree only
+        pass
+    else:
+        try:
+            path = Path(get_package_share_directory('mhseals_nav')) / 'config/tasks' / name
+        except PackageNotFoundError:
+            pass
     if path is None or not path.exists():
         path = Path(__file__).resolve().parents[2] / 'config/tasks' / name
     return str(path)
@@ -58,7 +66,7 @@ class MissionHost:
     STATUS_PERIOD, STATUS_MIN_GAP, RECENT = 1.0, 0.2, 5  # s, s, decisions kept in the status
 
     def __init__(self, task, params, navigator, sink, clock, status_sink=None,
-                 hypotheses_sink=None, on_tick=None):
+                 hypotheses_sink=None, on_tick=None, actuators=None):
         self.task, self.navigator, self.sink, self.clock = task, navigator, sink, clock
         self.status_sink, self.hypotheses_sink, self.on_tick = (
             status_sink, hypotheses_sink, on_tick)
@@ -66,13 +74,20 @@ class MissionHost:
         self.timeout = float(params.get('timeout', 600.0))
         self.objects, self.tracks, self.memory, self.priors = [], [], [], []
         self.memory_horizon = float(params.get('memory', 5.0))
+        # Fixed course markers (a task's ``landmarks``) outlive ``memory``: see tick().
+        # A slip light's colours (a task's ``indicators``) are states of one object.
+        stages = params.get('tasks', [task] if task != 'mission' else [])
+        configs = [params] + [params.get(n) or {} for n in stages]
+        self.landmarks = dict.fromkeys(
+            [label for p in configs for label in p.get('landmarks', ())],
+            float(params.get('landmark_memory', 900.0)))
+        self.exclusive = {label for p in configs for label in p.get('indicators') or ()}
         search = load_search(params.get('search'))
         self.coverage_config = search
         self.fov = (math.radians(float(search['hfov_deg'])), float(search['range_m']))
         self.conditions = Conditions(params.get('conditions') or {})
         self.recogniser = Recogniser(load_config('recognition'))
         self.status_at, self.status_last, self.hypotheses_at = None, None, None
-        stages = params.get('tasks', [task] if task != 'mission' else [])
         self.stages = {name: {'state': 'pending', 'attempts': 0, 'failures': 0,
                               'elapsed': 0.0, 'since': None} for name in stages}
         self.stage, self.recent = None, []
@@ -87,19 +102,26 @@ class MissionHost:
         self.board.fov = self.fov
         self.tree = py_trees.trees.BehaviourTree(TREES[task](params))
         navigator.report = self.report
+        # Every capability is off unless the YAML turns it on and an actuator is given.
+        self.actuators = fitted(params.get('capabilities'), actuators)
         self.tree.setup(timeout=15.0, navigator=navigator, report=self.report,
-                        preempt=self.preempt, runner=self.config)
+                        preempt=self.preempt, runner=self.config, actuators=self.actuators)
         self.started = None
         self.outcome = None
 
     # World memory -------------------------------------------------------------------
 
-    def remember(self, seen, priors=None):
-        """Remember tracks seen now; ``priors`` replaces the course-map priors."""
-        if priors is not None:
-            self.priors = priors  # republished while they hold
+    def remember(self, seen, priors=True):
+        """Remember one tracker message's tracks, seen now.
+
+        Its course-map priors (``prior`` true) replace the remembered ones, unless
+        ``priors`` is false (a source that carries none, such as /objects/map).
+        """
+        if priors:
+            self.priors = [track for track in seen if track.prior]  # republished while held
         self.memory = track_memory.remember(self.memory, seen, self.clock(),
-                                            self.memory_horizon)
+                                            self.memory_horizon, horizons=self.landmarks,
+                                            exclusive=self.exclusive)
         self._world()
 
     def _world(self):
@@ -153,9 +175,24 @@ class MissionHost:
     def tick(self, pose, tracks=None, fov=None):
         """Run one tick; return the outcome once the run has ended, else None.
 
-        ``tracks`` (when given) are remembered as seen now; ``fov`` (hfov rad, range m)
-        replaces the camera's field of view. The run starts at the first tick with a
-        pose and a ready navigator.
+        ``tracks`` (when given; the node passes None and calls ``remember`` from its
+        callbacks instead) is what one object-tracker message carries, as
+        ``tasks.tracks.Track`` (label, x, y in the map frame, confidence, sigma, static,
+        prior, id): every confirmed track the tracker still holds, out of view ones
+        included, not only this frame's detections. The tracker (config/tracker.yaml)
+        holds a track ``timeout`` s after its last sighting by its motion class: STATIC
+        900 s, UNKNOWN 10 s, MOVING 3 s; and drops a STATIC one sooner when it stands in
+        the camera's view and range unseen for ``miss_in_fov_s`` (5 s). A buoy turns
+        STATIC; a class of no group (banners, light beacons) seen from beyond ~9 m stays
+        UNKNOWN; a boat is MOVING. ``confidence`` is the class score times
+        exp(-age / tau) (tau 300 s STATIC, 5 s UNKNOWN, 2 s MOVING); the last-seen
+        stamp itself is not passed. ``id`` is the tracker's, stable while it holds the
+        track. Course-map priors come with ``prior`` true. Every track given is
+        remembered as reported now and kept ``memory`` s (5) after its last report,
+        a ``landmarks`` label ``landmark_memory`` s (900): the task logic must not
+        need any other track longer than the tracker holds it. ``fov`` (hfov rad,
+        range m) replaces the camera's field of view. The run starts at the first tick
+        with a pose and a ready navigator.
         """
         if self.outcome is not None:
             return self.outcome
@@ -175,7 +212,9 @@ class MissionHost:
         # Forget tracks the tracker stopped sending: it may have died.
         if self.memory:
             before = len(self.memory)
-            self.memory = track_memory.remember(self.memory, [], now, self.memory_horizon)
+            self.memory = track_memory.remember(self.memory, [], now, self.memory_horizon,
+                                                horizons=self.landmarks,
+                                                exclusive=self.exclusive)
             if len(self.memory) != before:
                 self._world()
         self.board.objects, self.board.tracks = self.objects, self.tracks
