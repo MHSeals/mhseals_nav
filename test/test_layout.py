@@ -89,14 +89,32 @@ def test_the_belief_and_the_search_share_one_prior():
     assert len(grid.region_views(regions, (0.0, 0.0, 0.0), 10.0)) == 2
 
 
-def test_the_mission_yaml_is_the_only_source_and_finals_keep_the_fixed_reserve():
+def test_a_mirrored_box_drawn_on_starboard_gives_the_port_box_for_port():
+    """The side picks the box by where it lies, not by which of the pair was drawn."""
+    grid = cover()
+    drawn = [{'box': [[20.0, -30.0], [60.0, -6.0]], 'mirror': True}]
+    ported = [{'box': [[20.0, 6.0], [60.0, 30.0]], 'mirror': True}]
+    (x0, y0), (x1, y1) = grid.region_area(drawn, 'port')
+    assert (x0, y0, x1, y1) == (20.0, 6.0, 60.0, 30.0)
+    (view,) = grid.region_views(drawn, (0.0, 0.0, 0.0), 10.0, 'port')
+    assert view[1] > 0
+    for side in ('port', 'starboard'):
+        assert np.array_equal(grid.prior(drawn, side, 0.0), grid.prior(ported, side, 0.0))
+    port = grid.prior(drawn, 'port', 0.0)
+    assert port[np.ix_((grid.xs > 25.0) & (grid.xs < 55.0),
+                       (grid.ys > 10.0) & (grid.ys < 25.0))].min() == 1.0
+    assert port[:, grid.ys < 0.0].max() == 0.0
+
+
+def test_the_mission_yaml_is_the_only_source_and_both_profiles_keep_the_fixed_reserve():
     from mhseals_nav.tasks.params import config_path, load_params
     params = load_params('mission', config_path('mission_2026.yaml'), 'qualifying')
     layout = Layout(params)
     assert layout.tasks['docking']['labels'] == tuple(params['docking']['landmarks'])
     assert layout.tasks['speed_challenge']['labels'] == (
         'yellow_buoy', *params['speed_challenge']['indicators'])
-    assert layout.reserve((0.0, 20.0), [(0.0, 0.0)], 240.0) == layout.exit_floor_s
+    assert layout.exit_margin is None  # the dynamic reserve is off until Unity backs it
+    assert layout.reserve((0.0, 20.0), [(0.0, 0.0)], 240.0) == 240.0
     with pytest.raises(KeyError):
         Layout({**params, 'layout': {k: v for k, v in params['layout'].items()
                                      if k != 'miss'}})
@@ -107,9 +125,16 @@ def test_the_mission_yaml_is_the_only_source_and_finals_keep_the_fixed_reserve()
 
 
 def test_the_reserve_covers_a_task_that_ends_a_spread_beyond_its_guess():
-    """The reserve is planned from the guess; the task may end a spread further out."""
+    """The dynamic reserve (off by default) is planned from the guess.
+
+    It covers a task that ends a spread beyond its guess, but not one that ends in its
+    region's far corner: docking needs 49 m against the 46 m budgeted, the speed task
+    102 m against 92 m (about 292 s at 0.35 m/s). That shortfall is why exit_margin is
+    null in mission_2026.yaml until Unity runs show the dynamic reserve is safe.
+    """
     from mhseals_nav.tasks.params import config_path, load_params
     params = load_params('mission', config_path('mission_2026.yaml'), 'qualifying')
+    params = {**params, 'layout': {**params['layout'], 'exit_margin': 1.5}}
     layout, grid = Layout(params), cover()
     via = [(25.0, 0.0), (10.0, 0.0), (0.0, 0.0)]  # the entry gates, last first, then home
     for name in ('docking', 'speed_challenge'):
