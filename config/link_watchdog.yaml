@@ -10,12 +10,14 @@
 /**:
   ros__parameters:
     heartbeat_topic: /operator/heartbeat
-    operator_hosts: [tranquility]      # host names the operator station publishes
+    operator_hosts: [tranquility, dingus]   # host names an operator station publishes (dingus: 11-01 temporary)
     command_topic: /cmd_vel            # Nav2 -> command_mux auto input
     request_topic: /command_mux/request
     cause: operator_link
     max_age_s: 3.0                     # receipt age of the newest heartbeat (~2 Hz)
     require_operator: true
     command_window_s: 0.5              # autonomy = an auto command within this window
+    mux_state_topic: /command_mux/state # its input says what auto reaches
+    mux_state_max_age_s: 2.5           # the mux republishes >= 1 Hz; older counts every command
     repeat_s: 1.0
     rate_hz: 10.0
