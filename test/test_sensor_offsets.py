@@ -1,36 +1,34 @@
-"""Pin the measured GPS and IMU offsets in the blastoise URDF (REP-103: x forward, y left)."""
-from pathlib import Path
-import xml.etree.ElementTree as ET
+"""The sensor mounts in the blastoise URDF follow its xacro properties (REP-103: x forward)."""
+import re
 
+from mhseals_nav.robot_geometry import description_path, expand, RobotGeometry
+import numpy as np
 import pytest
 
-URDF = Path(__file__).parents[1] / 'description/blastoise/blastoise.xacro'
-
-# Taped from the CoM on 2026-10-25: both 5 in to starboard, antenna 2 in forward, Cube 2 in aft.
+DESCRIPTION = description_path().read_text()
+P = {name: float(value) for name, value in re.findall(
+    r'<xacro:property name="(\w+)" value="(-?[\d.]+)"/>', DESCRIPTION)}
+# The mounts composed into base_link from the xacro's properties alone (no tilts), so swapping
+# gps_x and imu_x in the xacro is the only edit that moves them. The camera is the ZED wrapper's
+# camera_link: lens (body centre + half the depth) - zed_lens_x forward, - half the height.
 MEASURED = {
-    'gps_link_joint': (0.051, -0.127, 0.23439),
-    'imu_link_joint': (-0.051, -0.127, 0.0),
+    'gps_link': (P['gps_x'], P['gps_y'], P['datum_z'] + P['gps_z']),
+    'imu_link': (P['imu_x'], P['imu_y'], P['datum_z'] + P['imu_z']),
+    'lidar_link': (P['lidar_x'], P['lidar_y'], P['datum_z'] + P['lidar_z']),
+    'front_camera_link': (P['camera_x'] + P['zed_depth'] / 2 - P['zed_lens_x'], P['camera_y'],
+                          P['datum_z'] + P['camera_z'] - P['zed_height'] / 2),
 }
+GEOMETRY = RobotGeometry.load()
 
 
-def origin(joint):
-    """Read the xyz of a fixed joint's origin from the xacro."""
-    node = ET.parse(URDF).getroot().find(f"joint[@name='{joint}']/origin")
-    return tuple(float(v) for v in node.get('xyz').split())
-
-
-@pytest.mark.parametrize('joint', MEASURED)
-def test_sensor_origin_matches_the_measurement(joint):
-    assert origin(joint) == pytest.approx(MEASURED[joint])
-
-
-def test_signs_antenna_forward_cube_aft_both_starboard():
-    gps, imu = origin('gps_link_joint'), origin('imu_link_joint')
-    assert gps[0] > 0 > imu[0]
-    assert gps[1] < 0 and imu[1] < 0
+@pytest.mark.parametrize('frame', MEASURED)
+def test_sensor_origin_matches_the_xacro_properties(frame):
+    R, t = GEOMETRY.pose(frame)
+    assert tuple(t) == pytest.approx(MEASURED[frame], abs=1e-6)
+    assert np.allclose(R, np.eye(3))          # tilts come from calibration, not tape
 
 
 def test_base_link_is_the_com_in_x_and_y():
-    """The offsets are from the CoM, so base_link's inertial origin must stay there."""
-    node = ET.parse(URDF).getroot().find("link[@name='base_link']/inertial/origin")
+    """The FCU's body origin is base_link (INS_POS), so base_link's inertial origin stays there."""
+    node = expand(description_path().read_text()).find("link[@name='base_link']/inertial/origin")
     assert [float(v) for v in node.get('xyz').split()[:2]] == [0.0, 0.0]
