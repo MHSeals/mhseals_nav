@@ -10,7 +10,8 @@ from .startup_rules import Rule
 
 ALIASES = ('robot_state_publish_frequency', 'mavros_velocity_source',
            'mavros_velocity_stddev', 'mavros_velocity_max_age',
-           'mavros_velocity_min_stddev', 'mavros_velocity_no_fix_stddev', 'ekf_delay')
+           'mavros_velocity_min_stddev', 'mavros_velocity_no_fix_stddev',
+           'mavros_velocity_min_fix_type', 'mavros_velocity_max_acc', 'ekf_delay')
 LAYER_ARGUMENTS = ('odometry_deployment_file', 'odometry_startup_file')
 KEYS = frozenset(ALIASES[:-1]) | {'ekf_delay_standalone', 'ekf_delay_included'}
 ADAPTER_PARAMETERS = {
@@ -19,7 +20,11 @@ ADAPTER_PARAMETERS = {
     'gps_velocity_max_age': 'mavros_velocity_max_age',
     'gps_velocity_min_stddev': 'mavros_velocity_min_stddev',
     'velocity_stddev_nofix': 'mavros_velocity_no_fix_stddev',
+    'gps_velocity_min_fix_type': 'mavros_velocity_min_fix_type',
+    'gps_velocity_max_acc': 'mavros_velocity_max_acc',
 }
+FIX_TYPE = 'mavros_velocity_min_fix_type'  # a receiver fix_type: an integer 0-6
+INCLUSIVE = frozenset({FIX_TYPE, 'mavros_velocity_max_acc'})
 
 
 @dataclass(frozen=True)
@@ -41,8 +46,11 @@ def field_rule(key):
     """Return the owned schema rule."""
     if key not in KEYS:
         raise ValueError('unknown odometry startup field: ' + key)
+    if key == FIX_TYPE:
+        return Rule('integer', minimum=0, maximum=6)
     return (Rule('string', choices=('gps', 'fcu')) if key == 'mavros_velocity_source' else
-            Rule('number', minimum=0, exclusive=not key.startswith('ekf_delay_')))
+            Rule('number', minimum=0,
+                 exclusive=not (key.startswith('ekf_delay_') or key in INCLUSIVE)))
 
 
 def validate(values):
@@ -82,12 +90,13 @@ def resolve_odometry(package_file=None, deployment_file='', operator_file='',
         if raw == '' or raw is None:
             continue
         target = 'ekf_delay_' + context if key == 'ekf_delay' else key
+        convert = int if key == FIX_TYPE else float
         value = raw if key == 'mavros_velocity_source' else (
-            float(raw) if isinstance(raw, str) else raw)
+            convert(raw) if isinstance(raw, str) else raw)
         validate({target: value})
         values[target] = value
     validate(values)
-    values = {key: value if key == 'mavros_velocity_source' else float(value)
+    values = {key: value if key in ('mavros_velocity_source', FIX_TYPE) else float(value)
               for key, value in values.items()}
     return OdometryConfiguration(MappingProxyType(values), tuple(inputs), context)
 
