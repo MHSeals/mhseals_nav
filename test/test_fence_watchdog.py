@@ -6,7 +6,8 @@ import math
 from pathlib import Path
 import time
 
-from mhseals_nav.fence_watchdog import FenceWatchdog, load_fence, outline, polygon, project
+from mhseals_nav.fence_watchdog import (FenceWatchdog, load_fence, outline, polygon, problem,
+                                        project)
 import pytest
 import yaml
 
@@ -221,20 +222,12 @@ def test_anchor_refuses_while_moving_or_without_odometry():
     assert dog.anchor(0.5)[0]
 
 
-def test_anchor_centres_a_lat_lon_fence_on_the_boat():
+def test_anchor_keeps_a_lat_lon_course_area_fixed():
     dog = FenceWatchdog(dict(CFG, fence_frame='latlon', fence_points=LATLON))
-    boat = (42.1, -71.2)
-    at(dog, 0.0, *boat)
-    assert dog.reason(0.0) == 'outside the fence'
-    assert dog.anchor(0.0)[0]
-    points = dog.cfg['fence_points']
-    assert sum(points[::2]) / 4 == pytest.approx(boat[0])
-    assert sum(points[1::2]) / 4 == pytest.approx(boat[1])
-    assert [b - a for a, b in zip(points, points[2:])] == pytest.approx(
-        [b - a for a, b in zip(LATLON, LATLON[2:])])          # same shape
-    assert dog.state(0.0)['frame'] == 'latlon' and dog.state(0.0)['points'] == points
-    at(dog, 0.5, *boat)
-    assert dog.reason(0.5) == ''
+    assert dog.anchor(0.0) == (True, 'course area fixed')      # no position needed
+    at(dog, 0.0, 42.1, -71.2)
+    assert dog.anchor(0.0) == (True, 'course area fixed')
+    assert dog.cfg['fence_points'] == LATLON and dog.reason(0.0) == 'outside the fence'
 
 
 def test_outline_of_a_map_fence_is_its_closed_points():
@@ -267,6 +260,145 @@ def test_back_inside_holds_no_more():
     assert at(dog, 0.0, 120.0, 25.0)
     assert not at(dog, 0.5, 50.0, 25.0)
     assert not dog.reason(0.5)
+
+
+BOWTIE = [42.0, -71.0, 42.001, -70.999, 42.0, -70.999, 42.001, -71.0]
+
+
+def test_corners_must_be_a_simple_polygon():
+    assert problem('latlon', LATLON) == ''
+    assert 'simple' in problem('latlon', BOWTIE)
+    assert 'simple' in problem('latlon', LATLON[:2] * 2 + LATLON[4:6])          # repeated
+    assert 'simple' in problem('latlon', [42.0, -71.0, 42.0005, -71.0, 42.001, -71.0])
+    assert 'at least 3' in problem('latlon', LATLON[:4])
+    assert 'finite' in problem('latlon', LATLON[:-1] + [float('nan')])
+    assert 'outside lat' in problem('latlon', [91.0] + LATLON[1:])
+    assert polygon('map', [0, 0, 10, 10, 10, 0, 0, 10]) is None             # map too
+
+
+def test_course_corners_replace_the_fence_whole_or_not_at_all():
+    dog = FenceWatchdog(MAP)
+    dog.fix(0.0, 42.0005, -70.9995)                  # kept while the fence is in map
+    at(dog, 0.0, 50.0, 25.0)
+    assert 'simple' in dog.set_corners(BOWTIE)
+    assert dog.frame == 'map' and dog.cfg['fence_points'] == BOX
+    assert dog.set_corners(LATLON) == ''
+    assert dog.frame == 'latlon' and dog.state(0.0)['points'] == LATLON
+    assert dog.reason(0.0) == ''                     # placed at once by the fix it had
+    dog.fix(0.5, 42.002, -70.9995)
+    assert dog.reason(0.5) == 'outside the fence'
+
+
+def test_fence_file_or_parameter_course_corners_are_a_lat_lon_area(tmp_path):
+    day = tmp_path / 'fence.yaml'
+    day.write_text(yaml.safe_dump({'course': {'corners': LATLON}}))
+    for cfg in (dict(MAP, fence_file=str(day)), dict(MAP, fence_file='', course={
+            'corners': LATLON})):
+        cfg = load_fence(cfg)
+        assert cfg['fence_frame'] == 'latlon' and cfg['fence_points'] == LATLON
+
+
+def test_on_exit_is_alert_or_return():
+    dog = FenceWatchdog(MAP)
+    assert dog.set_on_exit('return') == '' and dog.cfg['on_exit'] == 'return'
+    assert 'neither' in dog.set_on_exit('drift') and dog.cfg['on_exit'] == 'return'
+    with pytest.raises(ValueError):
+        FenceWatchdog(dict(MAP, on_exit='drift'))
+
+
+def test_status_says_inside_and_the_distance_to_the_edge():
+    dog = FenceWatchdog(MAP)
+    assert dog.status(0.0) == {'inside': None, 'distance_to_edge': None, 'frame': 'map',
+                               'on_exit': 'alert', 'corners': BOX, 'returning': False}
+    at(dog, 0.0, 90.0, 25.0)
+    assert (dog.status(0.0)['inside'], dog.status(0.0)['distance_to_edge']) == (True, 10.0)
+    at(dog, 0.5, 103.0, 25.0)
+    assert (dog.status(0.5)['inside'], dog.status(0.5)['distance_to_edge']) == (False, 3.0)
+    assert dog.status(5.0)['inside'] is None                        # stale
+    assert FenceWatchdog(dict(MAP, fence_points=[])).status(0.0)['corners'] is None
+    json.dumps(dog.status(0.5))
+
+
+RETURN = dict(MAP, on_exit='return')
+
+
+def leave(dog, now):
+    """Just east of the fence under autonomy; whether a hold went out."""
+    return at(dog, now, 104.0, 25.0)
+
+
+def left(on_exit='return'):
+    dog = FenceWatchdog(dict(RETURN, on_exit=on_exit))
+    leave(dog, 0.0)
+    dog.orders.clear()
+    return dog
+
+
+def test_return_sends_one_slow_goal_inside_instead_of_a_hold():
+    dog = FenceWatchdog(RETURN)
+    assert not leave(dog, 0.0)
+    (order, goal), = dog.orders
+    assert order == 'go' and goal == pytest.approx((100.0 - CFG['return_inset'], 25.0, math.pi))
+    assert dog.status(0.0)['returning']
+    dog.orders.clear()
+    for k in range(1, 10):                          # outside a while: no hold, no second goal
+        assert not leave(dog, k * 1.0)
+    assert dog.orders == []
+    assert not at(dog, 10.0, 95.0, 25.0, math.pi, 0.5)       # back in, heading in
+    assert dog.returning is not None                         # on to the interior point
+    dog.return_result(12.0, 'succeeded')
+    assert dog.orders == [('cancel', 'goal succeeded')] and dog.returning is None
+
+
+def test_return_not_back_inside_in_time_holds_until_inside():
+    dog = left()
+    assert not leave(dog, CFG['return_timeout'])
+    assert leave(dog, CFG['return_timeout'] + 0.1)
+    assert [o for o, _ in dog.orders] == ['cancel', 'failed']
+    dog.orders.clear()
+    assert leave(dog, CFG['return_timeout'] + 2.0)               # the hold repeats as alert
+    assert dog.orders == [] and dog.returning is None
+    at(dog, 70.0, 50.0, 25.0)                                    # inside: return armed again
+    assert not leave(dog, 71.0) and dog.orders[0][0] == 'go'
+
+
+def test_return_gives_way_to_the_operator_then_holds_as_alert():
+    dog = left()
+    dog.mux(1.0, json.dumps({'input': 'manual', 'holds': []}))
+    assert not leave(dog, 1.0)                       # under manual nothing holds
+    assert [o for o, _ in dog.orders] == ['cancel', 'failed']
+    dog.mux(2.0, json.dumps({'input': 'auto', 'holds': []}))
+    assert leave(dog, 2.0)                           # autonomy again, still outside
+
+
+def test_return_goal_aborted_or_replaced_holds():
+    dog = left()
+    dog.return_result(1.0, 'aborted or replaced')
+    assert dog.orders == [('cancel', 'goal aborted or replaced'),
+                          ('failed', 'the return goal ended outside (aborted or replaced)')]
+    assert leave(dog, 1.0)
+
+
+def test_return_stops_on_alert_or_stale_position():
+    dog = left()
+    dog.set_on_exit('alert')
+    assert leave(dog, 1.0) and dog.orders == [('cancel', 'on_exit is alert')]
+    dog = left()
+    dog.command(2.0)
+    assert dog.tick(2.0) and [o for o, _ in dog.orders] == ['cancel', 'failed']
+
+
+def test_return_goal_of_a_lat_lon_course_area_is_in_map():
+    cfg = dict(CFG, fence_frame='latlon', fence_points=LATLON, on_exit='return')
+    lat, lon = 42.0005, -70.9989                      # east of the east edge (-70.999)
+    dog = FenceWatchdog(cfg)
+    dog.map_position(0.0, 7.0, -2.0)
+    assert not at(dog, 0.0, lat, lon)
+    (order, (x, y, yaw)), = dog.orders
+    east = project((lat, lon), lat, -70.999)[0] - CFG['return_inset']
+    assert (x, y, yaw) == pytest.approx((7.0 + east, -2.0, math.pi), abs=0.01)
+    dog = FenceWatchdog(cfg)                          # no map pose: hold as alert
+    assert at(dog, 0.0, lat, lon) and dog.orders[0][0] == 'failed'
 
 
 def test_node_holds_outside_a_map_fence():
@@ -408,5 +540,123 @@ def test_node_anchor_service_moves_the_latched_marker():
         assert done.success and 'anchored' in done.message
         spin(2.0, lambda: markers)
         assert [(p.x, p.y) for p in markers[-1].points][0] == (10.0, 20.0)
+    finally:
+        rclpy.try_shutdown()
+
+
+def test_node_course_corners_on_exit_status_and_red_marker():
+    rclpy = pytest.importorskip('rclpy')
+    from nav_msgs.msg import Odometry
+    from rclpy.executors import SingleThreadedExecutor
+    from rclpy.parameter import Parameter
+    from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
+    from sensor_msgs.msg import NavSatFix
+    from std_msgs.msg import String
+    from visualization_msgs.msg import Marker
+    from ros_domain import require_isolated_domain
+    require_isolated_domain()
+    from mhseals_nav.fence_watchdog import node_class
+    rclpy.init()
+    try:
+        dog = node_class()(parameter_overrides=[
+            Parameter('fence_file', value=''), Parameter('fence_frame', value='map'),
+            Parameter('fence_points', value=BOX)])
+        probe = rclpy.create_node('fence_course_probe')
+        latched = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL,
+                             reliability=ReliabilityPolicy.RELIABLE)
+        statuses, markers = [], []
+        probe.create_subscription(String, CFG['status_topic'],
+                                  lambda m: statuses.append(json.loads(m.data)), 10)
+        probe.create_subscription(Marker, CFG['marker_topic'], markers.append, latched)
+        odom = probe.create_publisher(Odometry, CFG['odom_topic'], 10)
+        gps = probe.create_publisher(NavSatFix, CFG['gps_topic'], 10)
+        ex = SingleThreadedExecutor()
+        ex.add_node(dog)
+        ex.add_node(probe)
+
+        def spin(seconds, until, feed=None):
+            end = time.monotonic() + seconds
+            while time.monotonic() < end and not until():
+                if feed:
+                    feed()
+                ex.spin_once(timeout_sec=0.05)
+
+        spin(2.0, lambda: statuses)
+        assert statuses[-1]['frame'] == 'map' and statuses[-1]['corners'] == BOX
+        refused = dog.set_parameters_atomically([Parameter('course.corners', value=BOWTIE),
+                                                 Parameter('on_exit', value='return')])
+        assert not refused.successful and 'simple' in refused.reason
+        assert dog.logic.frame == 'map' and dog.get_parameter('on_exit').value == 'alert'
+        done = dog.set_parameters_atomically([Parameter('course.corners', value=LATLON),
+                                              Parameter('on_exit', value='return')])
+        assert done.successful
+        assert list(dog.get_parameter('course.corners').value) == LATLON
+        spin(2.0, lambda: statuses[-1]['corners'] == LATLON)
+        assert statuses[-1]['frame'] == 'latlon' and statuses[-1]['on_exit'] == 'return'
+
+        def feed():                     # east of the course area, no autonomy
+            fix = NavSatFix(latitude=42.0005, longitude=-70.9985)
+            fix.status.status = 0
+            gps.publish(fix)
+            msg = Odometry()
+            msg.pose.pose.orientation.w = 1.0
+            odom.publish(msg)
+        spin(3.0, lambda: statuses[-1]['inside'] is False and markers and
+             markers[-1].color.g == 0.0, feed)
+        assert statuses[-1]['inside'] is False and statuses[-1]['distance_to_edge'] > 30
+        assert (markers[-1].color.r, markers[-1].color.g) == (1.0, 0.0)
+        assert not statuses[-1]['returning']           # no autonomy: nothing to return
+    finally:
+        rclpy.try_shutdown()
+
+
+def test_node_return_sends_a_capped_goal_then_holds_when_it_ends_outside():
+    rclpy = pytest.importorskip('rclpy')
+    from geometry_msgs.msg import Twist
+    from nav2_msgs.action import NavigateToPose
+    from nav2_msgs.msg import SpeedLimit
+    from nav_msgs.msg import Odometry
+    from rclpy.action import ActionServer
+    from rclpy.executors import SingleThreadedExecutor
+    from rclpy.parameter import Parameter
+    from std_msgs.msg import String
+    from ros_domain import require_isolated_domain
+    require_isolated_domain()
+    from mhseals_nav.fence_watchdog import node_class
+    rclpy.init()
+    try:
+        dog = node_class()(parameter_overrides=[
+            Parameter('fence_file', value=''), Parameter('fence_frame', value='map'),
+            Parameter('fence_points', value=BOX), Parameter('on_exit', value='return')])
+        probe = rclpy.create_node('fence_return_probe')
+        goals, limits, holds = [], [], []
+
+        def execute(handle):            # Nav2 stand-in: done at once, the boat still outside
+            goals.append(handle.request.pose)
+            handle.succeed()
+            return NavigateToPose.Result()
+        ActionServer(probe, NavigateToPose, CFG['return_action'], execute)
+        probe.create_subscription(SpeedLimit, CFG['speed_limit_topic'],
+                                  lambda m: limits.append(m.speed_limit), 10)
+        probe.create_subscription(String, CFG['request_topic'],
+                                  lambda m: holds.append(json.loads(m.data)), 10)
+        cmd = probe.create_publisher(Twist, CFG['command_topic'], 10)
+        odom = probe.create_publisher(Odometry, CFG['odom_topic'], 10)
+        ex = SingleThreadedExecutor()
+        ex.add_node(dog)
+        ex.add_node(probe)
+        end = time.monotonic() + 3.0
+        while time.monotonic() < end and not (goals and holds and 0.0 in limits):
+            msg = Odometry()
+            msg.pose.pose.position.x, msg.pose.pose.position.y = 104.0, 25.0
+            msg.pose.pose.orientation.w = 1.0
+            odom.publish(msg)
+            cmd.publish(Twist())
+            ex.spin_once(timeout_sec=0.05)
+        pose = goals[0].pose
+        assert (pose.position.x, pose.position.y) == (100.0 - CFG['return_inset'], 25.0)
+        assert goals[0].header.frame_id == CFG['marker_frame']
+        assert limits[0] == CFG['return_speed'] and 0.0 in limits     # capped, then lifted
+        assert holds and holds[0]['op'] == 'hold' and holds[0]['cause'] == 'geofence'
     finally:
         rclpy.try_shutdown()
