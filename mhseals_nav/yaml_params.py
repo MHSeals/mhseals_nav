@@ -1,4 +1,4 @@
-"""A node's YAML from the package config/ (layers.config_path) as defaults, with launch overrides on top.
+"""A node's YAML from the package config/ (layers.config_path), with launch overrides on top.
 
 ``section_config`` reads one node's section of a subsystem file (watchdogs.yaml, camera.yaml):
 its defaults, the section and its tune: entries, then overrides, strictly (an unknown key is an
@@ -42,7 +42,7 @@ def node_config(node, filename, base=None):
     """
     path = config_path(filename)
     cfg = deep_merge(deep_merge({}, base or {}),
-                     yaml.safe_load(path.read_text())['/**']['ros__parameters'])
+                     load_strict(path.read_text(), path)['/**']['ros__parameters'])
     flat = {name: p.value for name, p in node._parameters.items() if name != 'use_sim_time'}
     return deep_merge(cfg, nested(flat))
 

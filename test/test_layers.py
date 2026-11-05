@@ -1,4 +1,4 @@
-"""layers: the package's one home for the strict read, the deep merge, nesting and the launch boolean."""
+"""layers: the one home of the strict read, deep merge, nesting, launch boolean and paths."""
 from pathlib import Path
 import re
 
@@ -38,6 +38,13 @@ def test_package_files_come_from_the_source_tree_when_running_from_it():
     assert device_profile.share() == ROOT
     assert robot_geometry.description_dir() == ROOT / 'description'
     assert package_setup() == ROOT / 'config/mavros_setup.yaml'
+
+
+def test_the_behavior_trees_are_found_beside_the_module():
+    """The trees install with the Python package: no package_path, right under either install."""
+    from mhseals_nav.startup_projection import bt_paths, PRECISE_TREE
+    assert PRECISE_TREE.is_file()
+    assert all(Path(tree).is_file() for tree in bt_paths().values())
 
 
 def test_a_plain_install_reads_the_share(installed):
