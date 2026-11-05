@@ -5,13 +5,12 @@ MAVROS MessageInterval uses Hz: zero restores the FCU default and -1 disables.
 No request result or observed delivery is inferred by this resolver.
 """
 import math
-from pathlib import Path
 import re
 from types import MappingProxyType
 
 
 from . import layers
-from .navigation_config import load_strict
+from .layers import load_strict
 
 ALIASES = {'mavros_odom_rate': (33,), 'mavros_imu_rate': (30, 31),
            'mavros_gps_rate': (24,), 'mavros_rc_rate': (65,)}
@@ -128,8 +127,7 @@ def resolve_setup(path, overrides=None):
 
 
 def package_setup():
-    from ament_index_python.packages import get_package_share_directory
-    return Path(get_package_share_directory('mhseals_nav')) / 'config' / 'mavros_setup.yaml'
+    return layers.config_path('mavros_setup.yaml')
 
 
 def installed_setup_defaults():
