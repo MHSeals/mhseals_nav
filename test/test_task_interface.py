@@ -109,6 +109,7 @@ def reporting_navigator(events):
     navigator.to_pose = navigator.through = client
     navigator.goals, navigator.closed = [], False
     navigator.reach = navigator.where = None  # routes go out as planned
+    navigator.window_m = float('inf')  # no rolling window: no legs
     return navigator
 
 
@@ -180,9 +181,12 @@ def test_no_mux_state_refuses_after_the_wait_and_a_stale_one_preempts(monkeypatc
             done=False, cancel=lambda: None))
         monkeypatch.setattr(runner, 'pose', lambda: (1.0, 0.0, 0.5))
         monkeypatch.setattr(runner.host, 'sink', capture(events))
-        runner.tick()  # within mux_state_max_age of the start: waits for the latched state
+        runner.tick()  # within mux_start_wait_s of the start: waits for the latched state
         assert runner.host.outcome is None and runner.host.started is None
-        runner.born -= runner.mux['mux_state_max_age'] + 0.1
+        runner.born -= runner.mux['mux_state_max_age'] + 0.1  # discovery may be slow
+        runner.tick()
+        assert runner.host.outcome is None and runner.host.started is None
+        runner.born -= runner.mux['mux_start_wait_s']
         runner.tick()
         assert runner.host.outcome == 'REFUSED' and runner.host.started is None
         assert 'no command_mux state: not starting' in [
@@ -840,3 +844,43 @@ def as_message(track):
     return SimpleNamespace(class_id=track.label, confidence=track.confidence, motion=1,
                            source=0, id=int(track.id), pose=SimpleNamespace(
                                covariance=[0.0] * 36, pose=SimpleNamespace(position=position)))
+
+
+def test_a_route_beyond_the_costmap_window_is_driven_as_legs_in_reach():
+    """A 120 m course with a 40 m reach: legs in reach of where each starts, in order.
+
+    Each leg goes out only once the last one succeeded; a leg that fails ends the
+    route with its status, and a cancel sends no further leg.
+    """
+    import math
+    from mhseals_nav.tasks import geometry
+    from mhseals_nav.tasks.interface import Legs
+    route = [(10.0 * k, 3.0 * (k % 2), 0.0) for k in range(1, 13)]
+    for ending in ('SUCCEEDED', 'ABORTED', 'cancel'):
+        boat, sent = [(0.0, 0.0, 0.0)], []
+
+        def dispatch(leg, last):
+            sent.append((list(leg), last))
+            return SimpleNamespace(done=False, status=None, settled=False, cancel=lambda: None)
+
+        def split(more):
+            return geometry.legs(more, boat[0], 40.0)
+
+        leg, rest = split(route)
+        goal = Legs(dispatch, split, rest)
+        goal.goal = dispatch(leg, False)
+        while not goal.done:
+            leg_goal = goal.goal
+            assert all(math.dist(boat[0][:2], p[:2]) <= 40.0 for p in sent[-1][0])
+            boat[0] = sent[-1][0][-1]  # the boat drives the leg to its end
+            if ending == 'cancel' and len(sent) == 2:
+                goal.cancel()
+            leg_goal.done = True
+            leg_goal.status = 'ABORTED' if ending == 'ABORTED' and len(sent) == 2 else 'SUCCEEDED'
+        driven = [p for leg, _ in sent for p in leg]
+        if ending == 'SUCCEEDED':
+            assert driven == route and goal.status == 'SUCCEEDED' and sent[-1][1]
+            assert len(sent) == 3 and not any(last for _, last in sent[:-1])
+        else:
+            assert len(sent) == 2 and driven == route[:len(driven)]
+            assert goal.status == ('ABORTED' if ending == 'ABORTED' else 'SUCCEEDED')

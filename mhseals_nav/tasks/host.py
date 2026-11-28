@@ -31,6 +31,19 @@ from mhseals_nav.tasks.search import camera_view, Coverage, load_config as load_
 from mhseals_nav.tasks.trees import KINDS, TREES
 import py_trees
 
+
+def time_scale(vx_max, written_at):
+    """How much longer every time limit runs: the tasks' speed over the boat's, never less than 1.
+
+    The task YAMLs' time limits are written for ``written_at`` m/s (runner.yaml
+    time_limits_at_mps); a boat whose controller is launched slower needs that much
+    longer for the same course. Unknown (None) is 1.
+    """
+    if not vx_max or vx_max <= 0:
+        return 1.0
+    return max(1.0, float(written_at) / float(vx_max))
+
+
 EVENTS_SCHEMA = 'mhseals.task_events/1'  # every /task/events message (test/fixtures)
 OUTCOMES = ('SUCCESS', 'FAILURE', 'TIMEOUT', 'PREEMPTED', 'REFUSED')
 
@@ -45,6 +58,10 @@ class MissionHost:
             status_sink, hypotheses_sink, on_tick)
         self.config = load_config('runner', params.get('runner'))
         self.timeout = float(params.get('timeout', 600.0))
+        # A run's own timeout stretches with the boat's speed (time_scale); a mission's
+        # is the competition's slot, which does not.
+        self.stretch_timeout = task != 'mission'
+        self.time_scale, self.asked_vx_at = 1.0, None
         self.objects, self.tracks, self.memory, self.priors = [], [], [], []
         self.heard_at = None  # the last tracker message's time: the speed profile's feed
         self.memory_horizon = float(params.get('memory', 5.0))
@@ -69,9 +86,10 @@ class MissionHost:
         self.preempting = self.ticking = False
         self.board = py_trees.blackboard.Client(name='runner')
         for key in ('objects', 'tracks', 'pose', 'now', 'home', 'fov', 'coverage', 'hypotheses',
-                    'conditions', 'layout'):
+                    'conditions', 'layout', 'time_scale'):
             self.board.register_key(key=key, access=py_trees.common.Access.WRITE)
         self.board.home = self.board.coverage = None
+        self.board.time_scale = 1.0
         # The course-layout belief: where the tasks not seen yet likely are (tasks/layout.py).
         self.board.layout = Layout(params) if params.get('layout') else None
         self.board.conditions = self.conditions
@@ -199,6 +217,8 @@ class MissionHost:
                     return None
             self.started = now
             self.report('task_started', time_limit_s=self.timeout)
+        if self.asked_vx_at is not True:
+            self.scale_time(now)
         # Forget tracks the tracker stopped sending: it may have died.
         if self.memory:
             before = len(self.memory)
@@ -238,6 +258,35 @@ class MissionHost:
             self.navigator.keep_still()  # after the tree, so a goal it just sent counts
             self.publish_status(status)
         return self.outcome
+
+    def scale_time(self, now):
+        """Stretch the time limits once the controller's forward limit is known (time_scale).
+
+        Asked every tick from the start, up to runner.yaml ``vx_wait_s``; unknown after
+        that (or unreadable), the limits stay as written and the run says so. Deadlines
+        read the scale every tick, so one already running stretches too.
+        """
+        self.asked_vx_at = now if self.asked_vx_at is None else self.asked_vx_at
+        vx, why = self.vx_max, None
+        ask = getattr(self.navigator, 'controller_vx_max', None)
+        if vx is None and ask is not None:
+            try:
+                vx = ask()
+            except ValueError as error:
+                why = str(error)
+        if vx is None and why is None and ask is not None and (
+                now - self.asked_vx_at < float(self.config['vx_wait_s'])):
+            return
+        self.asked_vx_at = True  # settled
+        if vx is None:
+            self.decide('time', f"time limits as written: {why or 'no controller vx_max'}")
+            return
+        self.time_scale = time_scale(vx, self.config['time_limits_at_mps'])
+        self.board.time_scale = self.time_scale
+        if self.stretch_timeout:
+            self.timeout *= self.time_scale
+        if self.time_scale > 1.0:
+            self.decide('time', f'time limits x{self.time_scale:.2f} for vx {vx:.2f} m/s')
 
     def recognise(self, now):
         if self.recogniser is None:

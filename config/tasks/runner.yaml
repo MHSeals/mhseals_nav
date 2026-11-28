@@ -7,6 +7,16 @@ refusal_s: 1.0           # s; a goal aborted this soon after it was sent was ref
 stale_success_m: 1.0      # m; succeeded within refusal_s yet this far from the end: the preempted goal's result, resent
 mux_state_topic: /command_mux/state  # latched; its input says who has the boat (tasks/mux.py)
 mux_state_max_age: 2.5    # s; the mux republishes >= 1 Hz, older ends the task
+mux_start_wait_s: 10.0    # s at start for the first state: discovery on a loaded computer is slower
+# Every task's time_limit and timeout (config/tasks/*.yaml) is written for this speed; a
+# boat whose Nav2 controller is launched slower (FollowPath.vx_max: the measured
+# nav2_limits) gets them longer by time_limits_at_mps / vx_max, never shorter. A
+# mission's timeslot is the competition's and never stretches.
+time_limits_at_mps: 0.4   # m/s (the field speed the tasks were tuned at)
+vx_wait_s: 10.0           # s at start for the controller's vx_max, then the limits as written
+# A route reaching beyond Nav2's rolling global costmap (its width/height, asked of the
+# costmap) goes as legs, each pose within half the window less this of where the leg starts.
+window_margin_m: 5.0      # m the boat may move while a leg is planned and replanned
 # Every route a task drives is made reachable for a boat that turns slowly
 # (tasks/geometry.py reachable): never a turn in place, never an end faced off the way in.
 # Its turn radius is vx/wz = 0.29/0.137 = 2.1 m (the measured nav2_limits).

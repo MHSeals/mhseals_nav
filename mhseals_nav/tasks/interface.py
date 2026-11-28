@@ -14,7 +14,7 @@ Interface the test suite scores and the TUI shows (all reliable, transient local
 A human override ends the task at once, cancelling its Nav2 goals; it never resumes by itself.
 The override is command_mux's latched ~/state (runner.yaml mux_state_topic) naming rc,
 manual or hold, or that state missing or older than mux_state_max_age (fails closed; tasks/mux.py).
-Started while a human has control, or with no state within mux_state_max_age, the task refuses.
+Started while a human has control, or with no state within mux_start_wait_s, the task refuses.
 """
 
 import argparse
@@ -99,6 +99,44 @@ class Goal:
             self.cancelling = self.handle.cancel_goal_async()
 
 
+class Legs:
+    """A route longer than Nav2's global costmap reaches, driven as one goal of legs.
+
+    ``send(leg, last)`` sends one leg (a Goal); when a leg succeeds the next is sent from
+    where the boat is (``split(rest)`` -> (leg, rest)). It looks like one Goal to a
+    task: done when the last leg ends or any leg does not succeed, with that status.
+    """
+
+    def __init__(self, send, split, rest):
+        self.send_leg, self.split, self.rest = send, split, rest
+        self.goal, self.cancel_requested, self.direct = None, False, False
+
+    def _advance(self):
+        if (self.rest and not self.cancel_requested and self.goal is not None
+                and self.goal.done and self.goal.status == 'SUCCEEDED'):
+            leg, self.rest = self.split(self.rest)
+            self.goal = self.send_leg(leg, not self.rest)
+
+    @property
+    def settled(self):
+        self._advance()
+        return self.goal is None or self.goal.settled
+
+    @property
+    def done(self):
+        self._advance()
+        return self.goal is None or self.goal.done
+
+    @property
+    def status(self):
+        return 'ABORTED' if self.goal is None else self.goal.status
+
+    def cancel(self):
+        self.cancel_requested = True
+        if self.goal is not None:
+            self.goal.cancel()
+
+
 class Navigator:
     """Sends routes of (x, y, yaw) map poses to Nav2 without blocking the tick.
 
@@ -108,7 +146,8 @@ class Navigator:
 
     def __init__(self, node, frame='map', hold_topic='/cmd_vel_nav', backup_wait_s=0.0,
                  speed_limit_topic='/speed_limit', controller='controller_server',
-                 vx_max_param='FollowPath.vx_max', reach=None, pose=None):
+                 vx_max_param='FollowPath.vx_max', reach=None, pose=None,
+                 costmap='global_costmap/global_costmap', window_margin_m=5.0):
         self.node, self.frame, self.report, self.last = node, frame, None, None
         # runner.yaml reach and the boat's map pose (a callable, None until TF has it):
         # every planned route is made reachable here, the one way out to Nav2.
@@ -121,6 +160,9 @@ class Navigator:
         self.limit = node.create_publisher(SpeedLimit, speed_limit_topic, 10)
         self.limits = node.create_client(GetParameters, f'{controller}/get_parameters')
         self.vx_max_param, self.vx_max, self.vx_asked = vx_max_param, None, None
+        # The global costmap's rolling window bounds every plan (window_reach).
+        self.window = node.create_client(GetParameters, f'{costmap}/get_parameters')
+        self.window_margin_m, self.window_m, self.window_asked = window_margin_m, None, None
         self.to_pose = ActionClient(node, NavigateToPose, 'navigate_to_pose')
         self.through = ActionClient(node, NavigateThroughPoses, 'navigate_through_poses')
         self.backup = ActionClient(node, BackUp, 'backup')  # behavior_server's backup plugin
@@ -196,6 +238,29 @@ class Navigator:
                 self.vx_max = values[0].double_value
         return self.vx_max
 
+    def window_reach(self):
+        """Return how far (m) from the boat a pose may lie: inside the rolling global costmap.
+
+        Half its smaller side less ``window_margin_m`` (the boat moves while it plans),
+        asked of the costmap once it answers; None until then, or with no rolling window
+        (a static map bounds nothing here).
+        """
+        if self.window_m is None:
+            if self.window_asked is None and self.window.service_is_ready():
+                self.window_asked = self.window.call_async(GetParameters.Request(
+                    names=['rolling_window', 'width', 'height', 'resolution']))
+            if self.window_asked is not None and self.window_asked.done():
+                asked, self.window_asked = self.window_asked, None
+                try:
+                    rolling, width, height, _ = asked.result().values
+                except (TypeError, ValueError, AttributeError):  # no answer: ask again
+                    return None
+                side = min(width.integer_value or width.double_value,
+                           height.integer_value or height.double_value)
+                self.window_m = (side / 2.0 - self.window_margin_m
+                                 if rolling.bool_value and side > 0 else math.inf)
+        return self.window_m if self.window_m != math.inf else None
+
     def ready(self):
         """Nav2's navigators are up, and the backup behaviour or ``backup_wait_s`` gone by.
 
@@ -243,23 +308,41 @@ class Navigator:
             self.last = {'x': round(x, 2), 'y': round(y, 2), 'yaw': round(yaw, 2), 'why': why}
             if self.report is not None:
                 self.report('goal', **self.last)
-        poses = [self.pose(*waypoint) for waypoint in route]
         if reverse is not None:
             distance, speed, seconds = reverse
             goal = Goal(self.backup.send_goal_async(BackUp.Goal(
                 target=Point(x=float(distance)), speed=float(speed),
                 time_allowance=Duration(sec=int(seconds)))))
-        elif len(poses) == 1 or precise:
-            request = NavigateToPose.Goal(pose=poses[-1])
-            if precise:
-                request.behavior_tree = self.precise_tree
-            goal = Goal(self.to_pose.send_goal_async(request))
+            goal.direct = True
         else:
-            goal = Goal(self.through.send_goal_async(NavigateThroughPoses.Goal(poses=poses)))
-        goal.direct = reverse is not None
+            # Beyond the global costmap's window Nav2 refuses the whole goal ("outside
+            # bounds"): a far route goes as legs, each in reach of where it starts.
+            reach, here = self.window_reach(), self.where() if self.where else None
+            leg, rest = (geometry.legs(route, here, reach) if reach and here and route
+                         else (route, []))
+            if rest:
+                def split(more):
+                    return geometry.legs(more, self.where() or more[0], reach)
+                goal = Legs(lambda part, last: self.dispatch(part, precise and last),
+                            split, rest)
+                goal.goal = self.dispatch(leg, False)
+            else:
+                goal = self.dispatch(route, precise)
         self.settled()  # forget goals Nav2 is done with
         self.goals.append(goal)
         return goal
+
+    def dispatch(self, route, precise):
+        """Send one route to NavigateToPose (one pose, or precise: its end) or ThroughPoses."""
+        if self.closed:
+            return None
+        poses = [self.pose(*waypoint) for waypoint in route]
+        if len(poses) == 1 or precise:
+            request = NavigateToPose.Goal(pose=poses[-1])
+            if precise:
+                request.behavior_tree = self.precise_tree
+            return Goal(self.to_pose.send_goal_async(request))
+        return Goal(self.through.send_goal_async(NavigateThroughPoses.Goal(poses=poses)))
 
 
 class TaskRunner(Node):
@@ -287,7 +370,8 @@ class TaskRunner(Node):
         self.hypotheses = self.create_publisher(String, '/task/hypotheses', latched)
         navigator = Navigator(self, self.frame, params.get('hold_topic', '/cmd_vel_nav'),
                               float(self.config['backup_wait_s']),
-                              reach=self.config.get('reach'), pose=self.pose)
+                              reach=self.config.get('reach'), pose=self.pose,
+                              window_margin_m=float(self.config['window_margin_m']))
         self.host = MissionHost(
             task, params, navigator, self._publish_event, lambda: self.now(),
             status_sink=lambda status: self.status.publish(
@@ -300,7 +384,8 @@ class TaskRunner(Node):
         self.create_subscription(DiagnosticArray, '/perception/status', self._status, 10)
         self.watch_conditions(self.host.conditions)
         # A human override (the mux input rc, manual or hold) ends the task the moment it arrives.
-        self.mux = {key: self.config[key] for key in ('mux_state_topic', 'mux_state_max_age')}
+        self.mux = {key: self.config[key] for key in ('mux_state_topic', 'mux_state_max_age',
+                                                      'mux_start_wait_s')}
         self.mux_input, self.mux_at, self.born = None, None, time.monotonic()
         self.create_subscription(String, self.mux['mux_state_topic'], self._mux, latched)
         self.create_timer(1.0 / float(params.get('tick_hz', 10.0)), self.tick)
@@ -364,7 +449,8 @@ class TaskRunner(Node):
     def check_mux(self):
         """End or refuse the task unless the mux's fresh state lets auto drive (True: stopped).
 
-        Not started yet with no state, it waits up to mux_state_max_age for the latched one.
+        Not started yet with no state, it waits up to mux_start_wait_s for the latched one:
+        discovery on a loaded computer can take longer than a state may be old.
         """
         now, limit = time.monotonic(), self.mux['mux_state_max_age']
         why = mux_suspends(self.mux_input, None if self.mux_at is None else now - self.mux_at,
@@ -374,7 +460,7 @@ class TaskRunner(Node):
         self.host.owner = self.mux_input
         if self.host.started is not None:
             self.preempt(why)
-        elif self.mux_at is not None or now - self.born > limit:
+        elif self.mux_at is not None or now - self.born > self.mux['mux_start_wait_s']:
             self.refuse(why)
         return True
 

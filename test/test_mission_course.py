@@ -978,3 +978,20 @@ def test_a_boat_that_cannot_turn_in_place_looks_and_clears_the_channel(reach):
     assert abs(geometry.wrap(facing - want)) <= REACH['final_turn_max'] and took < 30.0
     assert [d['gate'] for e, d in world.events if e == 'gate_cleared'] == [1, 2]
     assert elapsed < params['nav_channel']['time_limit']
+
+
+def test_a_slower_boat_gets_its_time_limits_stretched_by_its_speed():
+    """The channel's limit, written for 0.4 m/s, stretches by 0.4 / vx for a 0.29 m/s boat.
+
+    Here the limit is cut to 80 s, short of what the slow boat needs (~100 s): written
+    for 0.4 m/s it stretches to 112 s and the channel is cleared; written for the boat's
+    own speed it does not stretch, and the channel runs out of time.
+    """
+    params = dict(mission('mission_2026.yaml'), tasks=['nav_channel'])
+    params['nav_channel'] = dict(params['nav_channel'], time_limit=80.0)
+    for written_at, want in ((0.4, 'SUCCESS'), (0.286, 'FAILURE')):
+        world = Slow(dict(params, runner={'time_limits_at_mps': written_at}), reach=REACH,
+                     course=SEED_2026, speed=0.286)
+        outcome, elapsed = world.run(600.0)
+        assert outcome == want and world.host.time_scale == pytest.approx(written_at / 0.286)
+        assert world.host.timeout == params['timeout']  # the competition's slot: never

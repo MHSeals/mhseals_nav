@@ -746,8 +746,9 @@ class Remember(Leaf):
 class Deadline(Decorator):
     """Fail the child if it runs longer than ``seconds`` of ROS time.
 
-    With ``limit_key``, a smaller limit found there when the child starts wins: the
-    run's budget (trees/mission.py) keeps a task from eating the exit's time.
+    ``seconds`` stretch by the run's ``time_scale`` (the boat slower than the YAMLs'
+    speed). With ``limit_key``, a smaller limit found there when the child starts wins:
+    the run's budget (trees/mission.py) keeps a task from eating the exit's time.
     """
 
     def __init__(self, name, child, seconds, limit_key=None):
@@ -755,16 +756,21 @@ class Deadline(Decorator):
         self.seconds, self.base, self.limit_key = seconds, seconds, limit_key
         self.board = self.attach_blackboard_client(name=name)
         self.board.register_key(key='now', access=Access.READ)
+        self.board.register_key(key='time_scale', access=Access.READ)
         if limit_key:
             self.board.register_key(key=limit_key, access=Access.READ)
 
     def initialise(self):
         self.started = None
-        limit = (self.board.get(self.limit_key) if self.limit_key
-                 and self.board.exists(self.limit_key) else None)
-        self.seconds = self.base if limit is None else min(self.base, limit)
+        self.limit = (self.board.get(self.limit_key) if self.limit_key
+                      and self.board.exists(self.limit_key) else None)
+        self.seconds = self.base if self.limit is None else min(self.base, self.limit)
 
     def update(self):
+        # The run's time scale (tasks/host.py time_scale): a slower boat gets longer.
+        scale = self.board.get('time_scale') if self.board.exists('time_scale') else None
+        base = self.base * (scale or 1.0)
+        self.seconds = base if self.limit is None else min(base, self.limit)
         if self.started is None:
             self.started = self.board.now
         if self.board.now - self.started > self.seconds:

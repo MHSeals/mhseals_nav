@@ -160,12 +160,17 @@ A task with `approach: [x, y, yaw]` first drives to that map pose, taken from th
 
 When a task's objects are not in sight, it searches rather than waits (`tasks/search.py`, `config/tasks/search.yaml`): it looks at course-map priors and low-confidence tracks first, then turns the camera toward the least-seen bearing ahead, then picks next views by information gain over a coverage grid of where the camera has looked, and finally sweeps the course area. `tasks/tracks.py` reads `/perception/tracks` (with priors and covariance). `tasks/recognition.py` infers which task stands where from object configurations (`config/tasks/recognition.yaml`).
 
+Every route goes out to Nav2 through one place, `interface.Navigator.send`, which makes it drivable for this boat (`config/tasks/runner.yaml`):
+- No turn on the spot: a look or turn in place becomes a point `reach.turn_step` m out on the new heading, and an end faced more than `reach.final_turn_max` off the way in gets a lead-in `reach.lead_in` m before it (`geometry.reachable`). The lake preset has no goal-heading spin, so a turn in place only creeps to the goal checker's edge. Precise ends (the berth) and BackUp are sent as planned.
+- No pose outside the rolling global costmap: a longer route goes as legs, each in reach of where it starts (`geometry.legs`, `window_margin_m`).
+- Time limits follow the boat: every task's `time_limit` and `timeout` is written for `time_limits_at_mps` (0.4 m/s). A run whose Nav2 controller is launched slower (`FollowPath.vx_max`, the measured `nav2_limits`) stretches them by that ratio, never shrinks them. A mission's timeslot is the competition's, so it never stretches.
+
 Parameters (class labels, distances, routes, timeouts) are in `config/tasks/<task>.yaml`. Each run publishes:
 - `/task/events`: JSON `mhseals.task_events/1`, one per event; `decision` events carry a short reason for the operator.
 - `/task/status`: latched JSON `mhseals.mission_status/1` with the stage, phase, goal and why, and per-stage attempts.
 - `/task/hypotheses`: latched JSON `mhseals.task_hypotheses/1` (fixtures in `test/fixtures/`).
 
-It exits 0 on success, 1 on failure, 2 on timeout and 3 when a human override (command_mux's latched state, `runner.yaml` `mux_state_topic`, naming rc, manual or hold, or no state within `mux_state_max_age`) stopped it; a Nav2 goal cancelled by anyone but the task counts as an override. A task never resumes after an override, and one started while a human has control refuses to start (exit 4, "human has control"). On exit it waits up to `exit_settle_s` (`config/tasks/runner.yaml`) until Nav2 holds none of its goals.
+It exits 0 on success, 1 on failure, 2 on timeout and 3 when a human override (command_mux's latched state, `runner.yaml` `mux_state_topic`, naming rc, manual or hold, or no state within `mux_state_max_age`; at the start it waits `mux_start_wait_s` for the first) stopped it; a Nav2 goal cancelled by anyone but the task counts as an override. A task never resumes after an override, and one started while a human has control refuses to start (exit 4, "human has control"). On exit it waits up to `exit_settle_s` (`config/tasks/runner.yaml`) until Nav2 holds none of its goals.
 
 Commissioning tasks `pair_test` (cross the nearest red/green pole pair and back) and `circle_test` (circle the nearest yellow buoy) use the same stack and `config/tasks/<task>.yaml`; start localization, tracking and Nav2 first and run one task at a time.
 

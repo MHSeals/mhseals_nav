@@ -122,7 +122,10 @@ class PlanNext(Leaf):
         guesses = {name: layout.guess(name, self.board.coverage, self.board.tracks, side)
                    for name in left} if self.board.coverage is not None else {}
         # The way out: back through the cleared entry gates, last first, then home.
-        via = [*reversed(self.board.get(self.exit_via) or []), self.board.home or pose]
+        # None yet when the channel cleared no gate (it failed, or did not run).
+        gates = (self.board.get(self.exit_via) if self.exit_via
+                 and self.board.exists(self.exit_via) else None)
+        via = [*reversed(gates or []), self.board.home or pose]
         plan = layout.plan(left, pose, via, time_left, guesses,
                            {name: self.rows[name] for name in left}, self.reserve,
                            side)

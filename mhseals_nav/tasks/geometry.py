@@ -311,6 +311,25 @@ def reachable(route, pose, final_turn_max, turn_step, lead_in):
     return route
 
 
+def legs(route, pose, reach):
+    """Split ``route`` at the first pose farther than ``reach`` m from ``pose``: (leg, rest).
+
+    Nav2 plans inside a rolling global costmap: a pose outside it is "outside bounds"
+    and fails the whole goal. The leg holds the poses in reach of where it starts; with
+    none in reach, it is one point ``reach`` m toward the first pose, facing it.
+    """
+    for index, waypoint in enumerate(route):
+        if math.dist(pose[:2], waypoint[:2]) > reach:
+            break
+    else:
+        return list(route), []
+    if index == 0:
+        way = heading(pose, route[0])
+        return [(pose[0] + reach * math.cos(way), pose[1] + reach * math.sin(way), way)], \
+            list(route)
+    return list(route[:index]), list(route[index:])
+
+
 def look_around(pose, angle=1.05):
     """Return a forward camera's sweep: turn in place to one side, then to the other.
 
