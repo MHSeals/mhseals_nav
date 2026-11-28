@@ -35,9 +35,10 @@ heading_start: 5.0            # /imu/raw (and so navsat's datum) waits for this 
 # Off: heading_aid_speed above the boat's top speed.
 heading_aid_speed: 0.5        # m/s over the ground; well above any current or wind drift
 heading_aid_sigma: 0.1        # m: the fix's horizontal sigma (RTK)
-heading_aid_rate: 0.05        # rad/s: |yaw rate| for a straight run
+heading_aid_rate: 0.1         # rad/s: |yaw rate| for a straight run (11-28 Nav2 legs were 0.04-0.08 arcs)
 heading_aid_window: 1.0       # s of fixes per course
 heading_aid_time: 5.0         # s: learning time constant (and at most heading_slew / 2)
 heading_aid_bins: 12          # heading bins, 30 deg each
+heading_aid_surge: 0.05       # m/s commanded surge (/cmd_vel/applied): its sign alone says ahead or astern
 ekf_delay_standalone: 0.0
 ekf_delay_included: 6.0

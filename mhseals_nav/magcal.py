@@ -6,7 +6,7 @@ at steady speed with an RTK fix gives the course over ground, and the gyro carri
 moment the boat has stopped. A crab or a turn shows as a spread of course - gyro over the leg,
 and a leg that spreads more than ``--max-spread`` is refused.
 
-  ros2 run mhseals_nav magcal leg [--send]            # water: RTK straight leg -> 42006
+  ros2 run mhseals_nav magcal leg --direction forward [--send]   # water: RTK leg -> 42006
   ros2 run mhseals_nav magcal yaw --yaw-deg D [--send]  # land: a known true heading -> 42006
   ros2 run mhseals_nav magcal orient                    # land: is COMPASS_ORIENT right? (tilt, turn)
   ros2 run mhseals_nav magcal full [--send]             # land: onboard calibration 42424 / 42425
@@ -64,35 +64,57 @@ def compass_mask(params):
 
 
 class Leg:
-    """A straight leg: RTK fixes, the gyro's yaw rate and the FCU heading, fed as they arrive.
+    """A straight leg: RTK fixes, the gyro's yaw rate, the commanded surge and the FCU heading.
 
     ``result`` returns the true ENU heading now: the mean of course - gyro over every steady
-    sample, plus the gyro now. A reverse leg (course opposite the FCU heading) counts too.
+    sample, plus the gyro now. Ahead or astern is the operator's ``direction``, checked against
+    the commanded body surge; never inferred from the compass, which may be off by anything.
     """
 
-    def __init__(self, min_speed=0.5, window=1.0, min_fix=5):
+    def __init__(self, direction='forward', min_speed=0.5, window=1.0, min_fix=5, surge_min=0.05):
+        if direction not in ('forward', 'reverse'):
+            raise ValueError('direction: forward or reverse')
+        self.sign = 1.0 if direction == 'forward' else -1.0
         self.min_speed, self.window, self.min_fix = min_speed, window, min_fix
+        self.surge_min = surge_min
         self.fixes = []          # (t, east, north, fix ok)
         self.origin = None
         self.gyro, self.last = 0.0, None
         self.gyro_at = []        # (t, gyro)
         self.fcu = []            # (t, FCU ENU yaw)
-        self.samples = []        # (t, course - gyro, reverse)
+        self.surges = []         # (t, commanded body surge)
+        self.samples = []        # (t, course - gyro, commanded: +1 agrees, -1 disagrees, 0 unknown)
+        self.anchored = False
+        self.gap = 0.0           # the longest gyro gap since the last steady sample, s
 
     def rate(self, t, yaw_rate):
         if self.last is not None:
-            self.gyro += yaw_rate * min(max(t - self.last, 0.0), 0.5)
+            dt = max(t - self.last, 0.0)
+            if self.samples:
+                self.gap = max(self.gap, dt)
+            self.gyro += yaw_rate * min(dt, 0.5)
         self.last = t
         self.gyro_at.append((t, self.gyro))
 
     def heading(self, t, enu_yaw):
         self.fcu.append((t, enu_yaw))
 
+    def surge(self, t, x):
+        self.surges.append((t, x))
+
     def _at(self, rows, t):
         for row in reversed(rows):
             if row[0] <= t:
                 return row[1]
         return rows[0][1] if rows else None
+
+    def _commanded(self, t0, t1):
+        """+1 if the surge commanded over [t0, t1] agrees with the direction, -1 if not, 0 unknown."""
+        xs = [x for t, x in self.surges if t0 - 0.5 <= t <= t1]
+        if not xs or max(abs(x) for x in xs) < self.surge_min:
+            return 0
+        strong = [x for x in xs if abs(x) >= self.surge_min]
+        return 1 if all(x * self.sign > 0 for x in strong) else -1
 
     def fix(self, t, lat, lon, fix_type):
         if self.origin is None:
@@ -102,40 +124,76 @@ class Leg:
         ok = fix_type >= self.min_fix
         self.fixes.append((t, east, north, ok))
         before = [f for f in self.fixes if f[0] <= t - self.window]
-        if not before or not ok or not before[-1][3] or not self.gyro_at or not self.fcu:
+        if not before or not ok or not before[-1][3] or not self.gyro_at:
             return None
         t0, e0, n0, _ = before[-1]
         speed = math.hypot(east - e0, north - n0) / (t - t0)
-        if speed < self.min_speed:
+        if speed < self.min_speed or self.anchored:
             return speed
         course = math.atan2(north - n0, east - e0)
-        mid = (t + t0) / 2
-        reverse = abs(wrap(course - self._at(self.fcu, mid))) > math.pi / 2
-        if reverse:
+        if self.sign < 0:
             course = wrap(course + math.pi)
-        self.samples.append((mid, wrap(course - self._at(self.gyro_at, mid)), reverse))
+        mid = (t + t0) / 2
+        self.samples.append((mid, wrap(course - self._at(self.gyro_at, mid)), self._commanded(t0, t)))
+        self.gap = 0.0
         return speed
 
     def anchor(self, true_enu):
-        """A known true heading now (a sighted bearing) instead of a leg."""
-        self.samples = [(self.last or 0.0, wrap(true_enu - self.gyro), False)]
+        """A known true heading now (a sighted bearing) instead of a leg; fixes are then ignored."""
+        self.samples = [(self.last or 0.0, wrap(true_enu - self.gyro), 0)]
+        self.anchored, self.gap = True, 0.0
 
     def steady(self):
         """Seconds between the first and last steady sample."""
         return self.samples[-1][0] - self.samples[0][0] if self.samples else 0.0
 
+    def fcu_spread(self, seconds):
+        """The spread (deg) of FCU heading - gyro over the last ``seconds``: a settled FCU is small."""
+        if not self.fcu or not self.gyro_at:
+            return math.inf
+        end = self.fcu[-1][0]
+        rows = [wrap(h - self._at(self.gyro_at, t)) for t, h in self.fcu if t >= end - seconds]
+        return math.degrees(circular(rows)[1]) if rows else math.inf
+
     def result(self):
-        """Return {true ENU yaw now, spread, seconds, samples, reverse share, FCU error now}."""
+        """Return {true ENU yaw now, spread, seconds, samples, surge agreement, carry, FCU error}."""
         if not self.samples:
             return None
         offset, spread = circular([s[1] for s in self.samples])
         truth = wrap(offset + self.gyro)
+        n = len(self.samples)
         out = {'true_enu': truth, 'true_deg': compass_deg(truth), 'spread_deg': math.degrees(spread),
-               'seconds': self.steady(), 'samples': len(self.samples),
-               'reverse': sum(s[2] for s in self.samples) / len(self.samples)}
+               'seconds': self.steady(), 'samples': n,
+               'agree': sum(s[2] > 0 for s in self.samples) / n,
+               'disagree': sum(s[2] < 0 for s in self.samples) / n,
+               'carry_s': (self.last or 0.0) - self.samples[-1][0], 'gap_s': self.gap}
         if self.fcu:
             out['fcu_error_deg'] = math.degrees(wrap(self.fcu[-1][1] - truth))
         return out
+
+
+def refusals(result, max_spread=3.0, max_disagree=0.1, max_error=90.0, max_gap=0.2,
+             drift=0.05, budget=3.0, need_surge=True):
+    """Why the result must not be sent (empty: it may)."""
+    out = []
+    if result['spread_deg'] > max_spread:
+        out.append(f"course - gyro spread {result['spread_deg']:.1f} deg over {max_spread} "
+                   '(turning or crabbing)')
+    if result['disagree'] > max_disagree:
+        out.append(f"the commanded surge disagrees with the direction in {result['disagree']:.0%} "
+                   'of the leg (mixed or wrong --direction)')
+    if need_surge and result['agree'] < 0.5:
+        out.append(f"the commanded surge confirms the direction in only {result['agree']:.0%} "
+                   'of the leg (no surge topic? --no-surge-check to rely on --direction alone)')
+    if abs(result.get('fcu_error_deg', 0.0)) > max_error:
+        out.append(f"FCU {result['fcu_error_deg']:+.1f} deg off: over {max_error} is a flip, a "
+                   'wrong direction or a wrong COMPASS_ORIENT, not hard iron (magcal orient)')
+    if result['gap_s'] > max_gap:
+        out.append(f"gyro gap {result['gap_s']:.2f} s since the leg: the carried heading is broken")
+    if result['carry_s'] * drift > budget:
+        out.append(f"carried {result['carry_s']:.0f} s on the gyro: {result['carry_s'] * drift:.1f} deg "
+                   f'of drift is over the {budget} deg budget; drive the leg again')
+    return out
 
 
 def command_text(command, *params):
@@ -309,7 +367,7 @@ class Fcu:
         return response.success, response.result
 
 
-def listen(node, leg):
+def listen(node, leg, surge_topic=None):
     """Feed ``leg`` from MAVROS for as long as the node spins; return the live speed/fix state."""
     from mavros_msgs.msg import GPSRAW
     from rclpy.qos import qos_profile_sensor_data
@@ -339,11 +397,22 @@ def listen(node, leg):
         state['speed'] = leg.fix(now(), m.latitude, m.longitude, state['fix_type']) or 0.0
 
     node.create_subscription(Imu, '/mavros/imu/data', on_imu, qos_profile_sensor_data)
+    if surge_topic:
+        from geometry_msgs.msg import Twist
+        node.create_subscription(Twist, surge_topic, lambda m: leg.surge(now(), m.linear.x), 10)
     node.create_subscription(MagneticField, '/mavros/imu/mag', on_mag, qos_profile_sensor_data)
     node.create_subscription(GPSRAW, '/mavros/gpsstatus/gps1/raw', on_raw, qos_profile_sensor_data)
     node.create_subscription(NavSatFix, '/mavros/global_position/raw/fix', on_fix,
                              qos_profile_sensor_data)
     return state, now
+
+
+def at_rest(leg, state, now, args, seconds=2.0):
+    """Stopped and not turning (gyro within 1 deg) over the last ``seconds``."""
+    t = now()
+    recent = [g for u, g in leg.gyro_at if u >= t - seconds]
+    return (state['speed'] < args.stop_speed and len(recent) > 10
+            and math.degrees(max(recent) - min(recent)) < 1.0)
 
 
 def spin(node, now, seconds):
@@ -392,7 +461,15 @@ def parser():
     top.add_argument('--check-s', type=float, default=15.0, help='s at rest for the read-back')
     modes = top.add_subparsers(dest='mode', required=True)
     leg = modes.add_parser('leg', help='water: true heading from an RTK straight leg, then 42006')
+    leg.add_argument('--direction', required=True, choices=('forward', 'reverse'),
+                     help='how the leg is driven: bow first (forward) or stern first (reverse)')
     leg.add_argument('--send', action='store_true', help='send 42006 (an FCU write)')
+    leg.add_argument('--surge-topic', default='/cmd_vel/applied',
+                     help='commanded body velocity (Twist) that confirms the direction')
+    leg.add_argument('--no-surge-check', action='store_true',
+                     help='rely on --direction alone (no commanded surge topic)')
+    leg.add_argument('--drift', type=float, default=0.05, help='deg/s gyro drift assumed')
+    leg.add_argument('--budget', type=float, default=3.0, help='deg of gyro drift allowed')
     leg.add_argument('--min-speed', type=float, default=0.5, help='m/s for a steady sample')
     leg.add_argument('--min-steady', type=float, default=8.0, help='s of steady leg needed')
     leg.add_argument('--min-fix', type=int, default=5, help='GPSRAW fix_type: 5 float, 6 fixed')
@@ -470,8 +547,10 @@ def main(argv=None):
             return 0
         params, path = snapshot(fcu, args.out)
         mask = args.mask if args.mask is not None else compass_mask(params)
-        leg = Leg(getattr(args, 'min_speed', 0.5), min_fix=getattr(args, 'min_fix', 5))
-        state, now = listen(node, leg)
+        leg = Leg(getattr(args, 'direction', 'forward'), getattr(args, 'min_speed', 0.5),
+                  min_fix=getattr(args, 'min_fix', 5))
+        state, now = listen(node, leg, None if args.mode != 'leg' or args.no_surge_check
+                            else args.surge_topic)
         spin(node, now, 1.0)
         if args.mode == 'full':
             return run_full(node, fcu, now, args, mask)
@@ -511,27 +590,47 @@ def main(argv=None):
                   '(needs turned >= 330, centre < 0.1, errors < tolerance)')
             return 0 if passed else 1
         if args.mode == 'leg':
-            print(f'Drive straight at a steady speed (>= {args.min_speed} m/s, RTK fix >= '
-                  f'{args.min_fix}) for {args.min_steady:.0f} s or more, then stop.')
+            print(f'Drive straight {args.direction} at a steady speed (>= {args.min_speed} m/s, '
+                  f'RTK fix >= {args.min_fix}) for {args.min_steady:.0f} s or more, then stop.')
             if not record(node, leg, state, now, args):
                 print('no steady leg: nothing sent')
                 return 1
-            result = leg.result()
-            print(f"leg: {result['seconds']:.1f} s, {result['samples']} samples, course-gyro spread "
-                  f"{result['spread_deg']:.1f} deg, reverse {result['reverse']:.0%}; true heading now "
-                  f"{result['true_deg']:.1f} deg, FCU off by {result.get('fcu_error_deg', 0):+.1f} deg")
-            if result['spread_deg'] > args.max_spread:
-                print(f'spread over {args.max_spread} deg (turning or crabbing): nothing sent')
-                return 1
+            print(f'You may move: the gyro carries the heading from the leg on (drift budget '
+                  f'{args.budget} deg at {args.drift} deg/s: {args.budget / args.drift:.0f} s).')
+            checks = dict(max_spread=args.max_spread, drift=args.drift, budget=args.budget,
+                          need_surge=not args.no_surge_check)
         else:
             leg.anchor(math.radians(90.0 - args.yaw_deg))
-            print(f"FCU off the known heading by {leg.result().get('fcu_error_deg', 0):+.1f} deg")
-        yaw = leg.result()['true_deg']
+            print('Keep the boat where it is: the known heading is carried on the gyro from now.')
+            checks = dict(need_surge=False, drift=0.05, budget=3.0)
+        result = leg.result()
+        print(f"truth: {result['seconds']:.1f} s, {result['samples']} samples, course-gyro spread "
+              f"{result['spread_deg']:.1f} deg, surge agrees {result['agree']:.0%} / disagrees "
+              f"{result['disagree']:.0%}; true heading now {result['true_deg']:.1f} deg, FCU off by "
+              f"{result.get('fcu_error_deg', 0):+.1f} deg")
+        wait = now() + 30.0
+        while not at_rest(leg, state, now, args) and now() < wait:
+            spin(node, now, 0.2)
+        result = leg.result()
+        problems = refusals(result, **checks)
+        if not at_rest(leg, state, now, args):
+            problems.append('the boat is not at rest (stopped, turning under 1 deg in 2 s)')
+        if leg.fcu_spread(3.0) > 2.0:
+            problems.append(f'FCU heading not settled against the gyro: {leg.fcu_spread(3.0):.1f} deg')
+        yaw = result['true_deg']
+        fcu_deg = (yaw + result.get('fcu_error_deg', 0.0)) % 360
+        print(f"at rest: FCU {fcu_deg:.1f} deg, true {yaw:.1f} deg: 42006 should move the FCU "
+              f"heading by {-result.get('fcu_error_deg', 0.0):+.1f} deg; carried "
+              f"{result['carry_s']:.0f} s, longest gyro gap {result['gap_s']:.2f} s")
+        for problem in problems:
+            print('REFUSED:', problem)
+        if problems:
+            print('nothing sent')
+            return 1
         print('command:', command_text(FIXED_MAG_CAL_YAW, round(yaw, 2), mask, 0, 0))
         if not args.send:
             print('not sent (--send sends it)')
             return 0
-        yaw = leg.result()['true_deg']    # the gyro carried the truth to this moment
         ok, code = fcu.command(FIXED_MAG_CAL_YAW, yaw, mask, 0, 0)
         print(f'42006 yaw {yaw:.2f} mask {mask}: success {ok} result {code}')
         if not ok or code != 0:

@@ -18,10 +18,12 @@ controller_server:
       visualize: true               # /trajectories for RViz
       closed_loop: false            # sim T1: at the measured az 0.05 the turn built on a ~0 measured rate stalled at 0.022 rad/s
       rotate_to_goal_heading: false # no in-place spin at each goal; GoalAngleCritic still steers to the yaw
-      vx_max: 0.3                   # 0.4: first runs, more reaction time with RC in hand
+      vx_max: 0.55                  # 0.4: boat 11-28 trial line at 0.29 cruised ~0.3 m/s; the owner asked ~2x (MANUAL legs ran 0.9-1.0)
       vx_min: -0.05                 # -0.1: barely reverse (prop wash, no rear view)
       vy_max: 0.1                   # 0.15: sway was the crabbing and the gate overshoot (interim 11-24)
       wz_max: 0.25                  # 0.3: bounds the shim's in-place turn rate too (derived from wz_max)
+      angular_dist_threshold: 1.0   # 0.8: turn in place only past ~57 deg; below that MPPI turns while moving
+      angular_disengage_threshold: 0.6  # 0.39: hand back to MPPI at ~34 deg (11-28 trial: 25 s of in-place swinging at 3.5 m to go)
       # Over the state file's measured az 0.0499 (stated here, so the launch keeps it for MPPI, the shim and
       # the smoother alike): boat steps-yaw 11-28 (bag 155553) rose 0->0.14 rad/s at ~0.085 rad/s^2 and
       # 0->0.63 rad/s at ~2.6 rad/s^2. Sim T1 on Nav2 1.3.12 (the boat's; no MPPI open_loop): at 0.0499

@@ -47,6 +47,7 @@ controller_server:
       # Sim 11-24 (line x0.5): at 1.8 a leg starting up to 103 deg off was left to MPPI, which crabbed
       # (45-60 deg off the path) and looped near the goal; 0.8 turns in place first.
       angular_dist_threshold: 0.8           # rad between boat heading and path heading
+      angular_disengage_threshold: 0.3925   # Nav2 default (pi/8): the shim hands back to MPPI below this
       rotate_to_heading_once: true
       closed_loop: true                     # Nav2 default: each turn step builds on the measured yaw rate
       forward_sampling_distance: 0.5

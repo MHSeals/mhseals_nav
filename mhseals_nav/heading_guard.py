@@ -22,10 +22,16 @@ FCU EKF has reconverged). While held, the yaw variance grows by ``drift`` rad/s 
 
 The course aid corrects the compass, it never replaces it: a fix that is good to ``aid_sigma``
 (RTK) while the boat goes straight (|yaw rate| <= ``aid_rate``) at ``aid_speed`` or more gives
-the true course over ``aid_window``. Ahead or astern (within 90 deg of the heading), its
+the true course over ``aid_window``. Ahead or astern is the sign of the commanded body surge
+(``surge``, at least ``aid_surge`` and one sign over the whole window), never the compass, which
+may be off by anything; with no such command nothing is learned. The course's
 difference from the output heading is learned into one of ``aid_bins`` heading bins, with time
 constant ``aid_time`` and at most half ``slew``; the output heading adds the correction of its
-own heading, interpolated between learned bins (none learned: no correction). A compass that is
+own heading, interpolated between learned bins (none learned: no correction). While the
+heading is held on the gyro, the course corrects the held heading itself instead (its error is
+the hold's: where it started and the gyro's drift), and a hold the course keeps correcting does
+not end at ``hold``: a bent field under long thrust never hands the heading back to a compass
+that is 60-170 deg off. A compass that is
 wrong by heading (hard iron) is so corrected at every heading the boat has driven; the field and
 jump checks still judge the FCU heading itself. A current or wind crab is learned as compass
 error: keep ``aid_speed`` well above the drift.
@@ -42,8 +48,9 @@ import statistics
 
 PARAMETERS = ('field_low', 'field_high', 'jump', 'window', 'recover', 'accept', 'slew', 'drift',
               'seed', 'field_time', 'hold', 'start', 'aid_speed', 'aid_sigma', 'aid_rate',
-              'aid_window', 'aid_time', 'aid_bins')
+              'aid_window', 'aid_time', 'aid_bins', 'aid_surge')
 FIX_TOPIC = '/gps/fix'   # the stack's fix (mavros_odometry's, with the receiver's covariance)
+SURGE_TOPIC = '/cmd_vel/applied'   # the body velocity commanded to the thrusters (Twist)
 MAG_STALE = 1.0     # s: a magnetometer sample older than this says nothing about the field now
 
 
@@ -76,9 +83,11 @@ class HeadingGuard:
         self.first = None           # time of the first heading sample
         self.heading = None         # the guarded heading before the course aid
         self.rates = deque()        # (time, yaw rate) over the aid window
+        self.surges = deque()       # (time, commanded body surge) over the aid window
         self.fixes = deque()        # (time, east, north) over the aid window
         self.origin = None          # (lat, lon) the fixes are measured from
         self.aid = {}               # heading bin -> learned correction (rad)
+        self.aided = None           # when the course last corrected a held heading
 
     # ---- inputs -----------------------------------------------------------------------------
 
@@ -129,6 +138,19 @@ class HeadingGuard:
             return out, None
         return out, (p['drift'] * min(t - self.bad_since, p['hold'])) ** 2
 
+    def surge(self, t, x):
+        """Take the commanded body surge (m/s, + ahead): it alone says ahead or astern."""
+        self.surges.append((t, x))
+        while self.surges and t - self.surges[0][0] > self.params['aid_window'] + 0.5:
+            self.surges.popleft()
+
+    def _direction(self, t0, t):
+        """+1 ahead, -1 astern, 0 unknown: the commanded surge over [t0, t]."""
+        xs = [x for u, x in self.surges if t0 - 0.5 <= u <= t]
+        if not xs or not all(abs(x) >= self.params['aid_surge'] for x in xs):
+            return 0
+        return 1 if all(x > 0 for x in xs) else -1 if all(x < 0 for x in xs) else 0
+
     def fix(self, t, lat, lon, sigma):
         """Take a position fix (deg) and its horizontal standard deviation (m); learn the aid."""
         p = self.params
@@ -148,15 +170,24 @@ class HeadingGuard:
             return
         if math.hypot(east - e0, north - n0) / (t - t0) < p['aid_speed']:
             return
+        direction = self._direction(t0, t)
+        if direction == 0:
+            return
         heading = self.heading
-        error = wrap(math.atan2(north - n0, east - e0) - (heading + self.correction(heading)))
-        if abs(error) > math.pi / 2:    # astern
-            error = wrap(error + math.pi)
+        course = math.atan2(north - n0, east - e0) + (0.0 if direction > 0 else math.pi)
+        error = wrap(course - (heading + self.correction(heading)))
         dt = t - self.fixes[-2][0]      # this fix's share of the learning
         step = error * min(1.0, dt / p['aid_time'])
         limit = 0.5 * p['slew'] * dt
+        step = max(-limit, min(limit, step))
+        if not self.trusted and not self.following:
+            # Held on the gyro: the error is the hold's (its start and the gyro's drift), not the
+            # compass's at this heading. Correct the held heading itself, and keep holding.
+            self.offset = wrap(self.offset + step)
+            self.aided = t
+            return
         k = self._bin(heading)
-        self.aid[k] = self.aid.get(k, self.correction(heading)) + max(-limit, min(limit, step))
+        self.aid[k] = self.aid.get(k, self.correction(heading)) + step
 
     def _bin(self, heading):
         n = max(1, int(round(self.params['aid_bins'])))
@@ -200,7 +231,8 @@ class HeadingGuard:
             self.trusted, self.good_since, self.settled = False, None, False
             if jumped:
                 self.pending = None     # a large disagreement must stand ``accept`` s unjumped
-            self.following = not jumped and t - self.bad_since >= p['hold']
+            aided = self.aided is not None and t - self.aided < p['hold']
+            self.following = not jumped and not aided and t - self.bad_since >= p['hold']
             self.reason = ('jump' if jumped else
                            'field: following the FCU slowly' if self.following else 'field')
             return
@@ -298,6 +330,7 @@ def main(args=None):
     from rclpy.executors import ExternalShutdownException
     from rclpy.node import Node
     from rclpy.qos import DurabilityPolicy, QoSProfile, qos_profile_sensor_data
+    from geometry_msgs.msg import Twist
     from sensor_msgs.msg import Imu, MagneticField, NavSatFix
     from std_msgs.msg import String
 
@@ -368,6 +401,7 @@ def main(args=None):
                   math.sqrt(max(c[0], c[4])) if message.position_covariance_type else math.inf)
 
     node.create_subscription(NavSatFix, FIX_TOPIC, receive_fix, qos_profile_sensor_data)
+    node.create_subscription(Twist, SURGE_TOPIC, lambda m: guard.surge(now(), m.linear.x), 10)
     node.create_timer(0.5, report)
     try:
         rclpy.spin(node)

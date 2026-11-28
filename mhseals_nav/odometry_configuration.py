@@ -14,7 +14,7 @@ LAYER_ARGUMENTS = ('odometry_deployment_file', 'odometry_startup_file')
 GUARD_PARAMETERS = {name: 'heading_' + name for name in (
     'field_low', 'field_high', 'jump', 'window', 'recover', 'accept', 'slew', 'drift', 'seed',
     'field_time', 'hold', 'start', 'aid_speed', 'aid_sigma', 'aid_rate', 'aid_window', 'aid_time',
-    'aid_bins')}
+    'aid_bins', 'aid_surge')}
 ATTITUDE = 'mavros_attitude_topic'   # a topic, or empty for the FCU's own attitude
 KEYS = (frozenset(ALIASES[:-1]) | {'ekf_delay_standalone', 'ekf_delay_included', ATTITUDE}
         | frozenset(GUARD_PARAMETERS.values()))

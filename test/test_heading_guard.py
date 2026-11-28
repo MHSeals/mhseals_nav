@@ -149,12 +149,19 @@ def test_a_jump_while_following_never_passes_through_as_a_step():
 LAT, LON = 32.69, -97.21
 
 
-def leg(guard, start, seconds, course, error, speed=0.9, sigma=0.013, astern=False, rate=0.0):
-    """A straight run on ``course`` (ENU rad) with the FCU ``error`` off; fixes 5 Hz, IMU 100 Hz."""
+def leg(guard, start, seconds, course, error, speed=0.9, sigma=0.013, astern=False, rate=0.0,
+        surge=None, field=1.0):
+    """A straight run on ``course`` (ENU rad) with the FCU ``error`` off; fixes 5 Hz, IMU 100 Hz.
+
+    ``surge`` is the commanded body x (default +-0.75 with the run's direction).
+    """
     rows, t, east, north = [], start, 0.0, 0.0
     sign = -1.0 if astern else 1.0
+    surge = (lambda t: sign * 0.75) if surge is None else surge
     while t < start + seconds - 1e-9:
-        guard.mag(t, 0.25, 0.0, 0.4)
+        guard.mag(t, 0.25 * field, 0.0, 0.4 * field)
+        if round(t * 100) % 5 == 0:
+            guard.surge(t, surge(t))
         if round(t * 100) % 20 == 0:
             east += sign * speed * 0.2 * math.cos(course)
             north += sign * speed * 0.2 * math.sin(course)
@@ -166,14 +173,43 @@ def leg(guard, start, seconds, course, error, speed=0.9, sigma=0.013, astern=Fal
 
 
 @pytest.mark.parametrize('astern', [False, True])
-def test_the_course_aid_corrects_a_steady_compass_error_on_a_straight_rtk_run(astern):
+@pytest.mark.parametrize('error_deg', [36.0, -36.0])
+def test_the_course_aid_corrects_a_steady_compass_error_on_a_straight_rtk_run(astern, error_deg):
     p = params()
-    guard = seeded(p, heading=wrap(0.8 + math.radians(36)))
-    rows = leg(guard, 6.0, 40.0, 0.8, math.radians(36), astern=astern)
+    guard = seeded(p, heading=wrap(0.8 + math.radians(error_deg)))
+    rows = leg(guard, 6.0, 40.0, 0.8, math.radians(error_deg), astern=astern)
     assert abs(wrap(rows[-1][1] - 0.8)) < math.radians(1)                # the true heading
     steps = [abs(wrap(b[1] - a[1])) for a, b in zip(rows, rows[1:])]
     assert max(steps) <= 0.5 * p['slew'] * 0.2 + 1e-9                   # never a step
     assert guard.trusted and guard.state()['aid_bins'] == 1
+
+
+@pytest.mark.parametrize('astern', [False, True])
+def test_the_course_aid_never_flips_however_far_off_the_compass_is(astern):
+    """Ahead or astern from the commanded surge: a 144 deg compass error is learned, not flipped."""
+    p = params()
+    error = math.radians(144)
+    guard = seeded(p, heading=wrap(0.2 + error))
+    rows = leg(guard, 6.0, 120.0, 0.2, error, astern=astern)
+    assert abs(wrap(rows[-1][1] - 0.2)) < math.radians(2)            # the truth, not truth + 180
+
+
+@pytest.mark.parametrize('surge', ['none', 'mixed', 'small'])
+def test_the_course_aid_learns_nothing_without_a_clear_commanded_surge(surge):
+    guard = seeded(heading=0.8)
+    command = {'none': lambda t: 0.0, 'mixed': lambda t: 0.75 if round(t * 20) % 2 else -0.75,
+               'small': lambda t: 0.02}[surge]
+    leg(guard, 6.0, 20.0, 0.8, 0.3, surge=command)
+    assert guard.aid == {}
+
+
+def test_the_course_aid_on_todays_forward_leg_learns_the_36_deg_not_its_flip():
+    """11-28 leg 2: forward on 78.2 deg true with the FCU at 114.5 (ENU 11.8 and -24.5 deg)."""
+    p = params()
+    true, fcu = math.radians(11.8), math.radians(-24.5)
+    guard = seeded(p, heading=fcu)
+    rows = leg(guard, 6.0, 30.0, true, fcu - true)
+    assert abs(wrap(rows[-1][1] - true)) < math.radians(1)
 
 
 @pytest.mark.parametrize('why', ['poor fix', 'turning', 'slow'])
@@ -203,3 +239,23 @@ def test_the_output_starts_once_the_compass_has_been_trusted_start_or_after_hold
     assert not bent.ready(10.0)
     run(bent, 10.0, 21.0, 0.3, field=3.0)
     assert bent.ready(31.0)
+
+
+def test_a_hold_under_long_thrust_is_corrected_by_the_course_and_never_follows_the_bent_compass():
+    """11-28 160646: at rest the FCU is 10 deg off; under thrust the field bends and it reads
+    150 deg off. The held heading is brought to the course and kept past ``hold``."""
+    p = params(hold=30.0)
+    true = 0.6
+    guard = seeded(p, heading=true + math.radians(10))
+    rows = leg(guard, 6.0, 90.0, true, math.radians(150), field=1.8)
+    assert not guard.trusted and not guard.following
+    assert guard.aid == {}                                   # the hold's error, not the compass's
+    late = [h for t, h, _ in rows if t > 6.0 + 20.0]
+    assert all(abs(wrap(h - true)) < math.radians(1.5) for h in late)
+
+
+def test_without_course_samples_a_long_hold_still_follows_the_fcu_slowly():
+    p = params(hold=5.0)
+    guard = seeded(p, heading=0.3)
+    leg(guard, 6.0, 20.0, 0.3, 0.0, speed=0.1, field=3.0)     # too slow for the aid
+    assert guard.following

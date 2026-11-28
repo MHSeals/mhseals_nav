@@ -58,7 +58,8 @@ commands:
     summary: Calibrate the compass and check it - an RTK straight leg or a known heading (42006), the onboard calibration, the mount orientation, a full-turn check.
     notes: Every FCU write needs --send (or restore); a COMPASS_* snapshot is written first, and restore FILE puts its offsets back.
     details: >-
-      leg (water) takes the true heading from an RTK straight leg, carried by the gyro to the stop; yaw --yaw-deg D
+      leg --direction forward|reverse (water; checked against the commanded surge, never the compass) takes the true
+      heading from an RTK straight leg, carried by the gyro; yaw --yaw-deg D
       (land) from a known bearing. orient scores every COMPASS_ORIENT against the gyro while the boat is tilted and
       turned; check wants a slow full turn: the level field centred (under 0.1) and the heading within 5 deg.
     params:
@@ -66,7 +67,7 @@ commands:
       - {name: --send, type: bool, description: 'Write to the FCU (leg, yaw, full); without it the command is only printed.'}
       - {name: --yaw-deg, description: 'True heading of the bow, degrees from true north (yaw, check).'}
     examples:
-      - ros2 run mhseals_nav magcal leg
+      - ros2 run mhseals_nav magcal leg --direction forward
       - ros2 run mhseals_nav magcal yaw --yaw-deg 212.5 --send
       - ros2 run mhseals_nav magcal check --yaw-deg 212.5
 

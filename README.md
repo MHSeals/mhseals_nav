@@ -125,7 +125,7 @@ Rates are set in `config/mavros_setup.yaml` (FCU streams), `config/ekf_*.yaml` (
 - A healthy compass passes straight through. The output never steps: it moves with the gyro, or at most `heading_slew` toward the FCU.
 - A bent field alone holds the heading at most `heading_hold`; then the FCU is followed slowly again, and jumps are still refused.
 
-- Course aid: while the boat goes straight on an RTK fix at `heading_aid_speed` or more, the course over ground is learned as a correction of the compass by heading (`heading_aid_bins` bins), added to the output at most `heading_slew`/2. It corrects, never replaces, the compass; off with `heading_aid_speed` above top speed. Replay of bag 11-28 155553: the 36 deg leg error fell to under 1 deg within 15 s.
+- Course aid: ahead or astern is the sign of the commanded surge (/cmd_vel/applied, at least `heading_aid_surge`), never the compass. While the boat goes straight on an RTK fix at `heading_aid_speed` or more, the course over ground is learned as a correction of the compass by heading (`heading_aid_bins` bins), added to the output at most `heading_slew`/2. It corrects, never replaces, the compass; off with `heading_aid_speed` above top speed. Replay of bag 11-28 155553: the 36 deg leg error fell to under 1 deg within 15 s.
 - /imu/raw starts only after the compass has been trusted `heading_start` s (or `heading_hold` s): navsat_transform's datum, and so the map's rotation, is taken from the first /imu/raw heading (11-28: the map came up 99 deg off ENU).
 
 The compass itself: `ros2 run mhseals_nav magcal` (snapshot, 42006 from an RTK leg or a known heading, the onboard calibration, orientation and full-turn checks; FCU writes only with `--send`).
