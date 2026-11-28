@@ -44,8 +44,17 @@ class Leaf(py_trees.behaviour.Behaviour):
         if self.report is not None:
             self.report('decision', kind=kind, reason=reason[:60], **details)
 
-    def labelled(self, *labels):
-        return [(x, y) for label, x, y in self.board.objects if label in labels]
+    def labelled(self, *labels, trust=None):
+        """Return the (x, y) of live objects of ``labels``.
+
+        With ``trust`` {min_score, min_hits}, only live tracks the tracker has scored and
+        seen that well: a weak look-alike (a ghost of the class) is never a target.
+        """
+        if not trust:
+            return [(x, y) for label, x, y in self.board.objects if label in labels]
+        return [(t.x, t.y) for t in self.board.tracks or () if t.label in labels
+                and not t.prior and (t.score is None or t.score >= trust['min_score'])
+                and (t.hits is None or t.hits >= trust['min_hits'])]
 
 
 def action(route, precise):
@@ -539,12 +548,12 @@ class Search(Driver):
 
     phase = 'search'
 
-    def __init__(self, name, labels, distance):
+    def __init__(self, name, labels, distance, trust=None):
         super().__init__(name)
-        self.labels, self.distance = tuple(labels), distance
+        self.labels, self.distance, self.trust = tuple(labels), distance, trust
 
     def update(self):
-        if self.labelled(*self.labels):
+        if self.labelled(*self.labels, trust=self.trust):
             return Status.SUCCESS
         state = self.driving()
         if state == 'RUNNING' or self.board.pose is None:

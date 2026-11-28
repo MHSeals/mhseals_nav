@@ -35,7 +35,7 @@ from mhseals_nav.tasks import geometry, load_config, tracks
 from mhseals_nav.tasks.conditions import speed as conditions_speed
 from mhseals_nav.tasks.host import MissionHost
 from mhseals_nav.tasks.mux import mux_state, mux_suspends
-from mhseals_nav.tasks.params import load_params
+from mhseals_nav.tasks.params import load_params, setting
 from mhseals_nav.tasks.trees import TREES
 from nav2_msgs.action import BackUp, NavigateThroughPoses, NavigateToPose
 from nav2_msgs.msg import SpeedLimit
@@ -539,6 +539,9 @@ def main(args=None):
     parser.add_argument('--params', help='task YAML (default: config/tasks/<task>.yaml)')
     parser.add_argument('--profile', help='mission overlay config/tasks/profiles/<name>.yaml '
                         "(default: the mission YAML's profile)")
+    parser.add_argument('--set', action='append', default=[], metavar='KEY=VALUE',
+                        help='change one setting of the task for this run (YAML value; '
+                        'dotted into a block), e.g. --set mark=red_buoy')
     parser.add_argument('--list', action='store_true', help='print the task trees, one per line')
     argv = rclpy.utilities.remove_ros_args(args=sys.argv if args is None else args)
     options = parser.parse_args(argv[1:])
@@ -547,10 +550,15 @@ def main(args=None):
         return
     if not options.task:
         parser.error('--task is required (--list prints the trees)')
+    params = load_params(options.task, options.params, options.profile)
+    try:
+        for assignment in options.set:
+            params = setting(params, assignment)
+    except (KeyError, ValueError) as error:
+        parser.error(str(error).strip('"'))
     # Without rclpy's SIGINT handler, Ctrl+C reaches finish() with a live context, so
     # the final event goes out and a running Nav2 goal is cancelled.
     rclpy.init(args=args, signal_handler_options=SignalHandlerOptions.NO)
-    params = load_params(options.task, options.params, options.profile)
     runner = TaskRunner(options.task, params)
     try:
         run(runner)

@@ -41,6 +41,7 @@ set(ENTRY_POINTS
   nearby=nearby
   host_diagnostic=host_diagnostic
   rtk=rtk.cli
+  magcal=magcal
   trial=trial
   rviz=rviz
   device_parts=device_parts

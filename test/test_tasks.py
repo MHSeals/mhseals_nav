@@ -656,7 +656,7 @@ def test_pair_test_crosses_both_ways_and_turns_beyond_the_pair(swapped, yaw):
     assert clearance == [pytest.approx(far)]
     assert turn[0][:2] == pytest.approx(far[:2])
     assert math.cos(turn[0][2] - yaw) == pytest.approx(-1)
-    assert world.goals[2].precise  # finish the in-place turn, separately
+    assert not world.goals[2].precise  # the turn goes out as a turn while moving
     assert back[0] == pytest.approx(turn[0])
     assert back[-1][:2] == pytest.approx(geometry.forward(centre, -1.5)[:2])
 
@@ -709,7 +709,7 @@ def test_circle_test_stages_then_completes_a_lap_and_restores_home(clockwise):
     swept = sum(math.remainder(b - a, 2 * math.pi)
                 for a, b in zip(angles, angles[1:]))
     assert swept == pytest.approx((-1 if clockwise else 1) * 2 * math.pi)
-    assert returned == [home] and world.goals[-1].precise
+    assert returned == [home] and not world.goals[-1].precise  # a lead-in, no spin
     assert world.state['pose'] == home
 
 
@@ -1364,3 +1364,38 @@ def test_a_gate_search_with_no_unexplored_bearing_ends_instead_of_raising():
     # coverage look still owed, the run ends (it raised AttributeError on int.pop).
     assert world.run() == 'FAILURE'
     assert [goal.route[-1][:2] for goal in world.goals] == [pytest.approx((5, 0))]
+
+
+def test_circling_takes_only_a_trusted_buoy_and_a_setting_changes_it_for_one_run():
+    """A ghost of the class (weak score, few hits) is never circled; ``--set`` picks the class.
+
+    ``--set mark=red_buoy`` circles the real red ball, counter-clockwise by default, and
+    ends on the start heading without a precise turn on the spot; an unknown key is refused.
+    """
+    from mhseals_nav.tasks.params import load_params, setting
+    params = load_params('circle_test')
+    for assignment in ('mark=red_buoy', 'circle_radius=3', 'circle_clockwise=false'):
+        params = setting(params, assignment)
+    assert (params['mark'], params['circle_radius'], params['circle_clockwise']) == (
+        'red_buoy', 3, False)
+    with pytest.raises(KeyError):
+        setting(params, 'radius=3')
+    ghost = Track('red_buoy', 6.0, 0.0, 0.9, 0.3, True, False, '1', 0.3, 40)
+    real = Track('red_buoy', 9.0, 2.0, 0.9, 0.3, True, False, '2', 0.8, 40)
+    young = Track('red_buoy', 5.0, -1.0, 0.9, 0.3, True, False, '3', 0.9, 2)
+    py_trees.blackboard.Blackboard.clear()
+    tree = TREES['circle_test'](params)
+    tree.setup_with_descendants()
+    client = py_trees.blackboard.Client(name='test')
+    for key in ('objects', 'tracks', 'pose', 'now', 'home', 'fov', 'coverage'):
+        client.register_key(key=key, access=py_trees.common.Access.WRITE)
+    tracks = [ghost, real, young]
+    client.objects = tracks_objects = [(t.label, t.x, t.y) for t in tracks]
+    client.tracks, client.pose, client.now = tracks, (0.0, 0.0, 0.0), 0.0
+    client.home = client.fov = client.coverage = None
+    assert tracks_objects
+    for _ in range(3):
+        tree.tick_once()
+    assert py_trees.blackboard.Blackboard.get('/yellow_circle_at') == (9.0, 2.0)
+    precise = [n for n in tree.iterate() if getattr(n, 'precise', False)]
+    assert not precise

@@ -918,6 +918,7 @@ class Slow(Course):
             route = geometry.reachable(route, self.pose, **self.reach)
         goal = super().send(route, precise, quiet, why, reverse)
         goal.check, goal.sent, goal.stalled = (self.pose, self.now), self.now, False
+        goal.reverse = reverse is not None  # BackUp: this model only drives ahead
         return goal
 
     def drive(self):
@@ -995,3 +996,22 @@ def test_a_slower_boat_gets_its_time_limits_stretched_by_its_speed():
         outcome, elapsed = world.run(600.0)
         assert outcome == want and world.host.time_scale == pytest.approx(written_at / 0.286)
         assert world.host.timeout == params['timeout']  # the competition's slot: never
+
+
+@pytest.mark.parametrize('task', ['speed_challenge', 'docking'])
+def test_one_task_runs_alone_as_the_mission_runs_it_at_the_slow_boats_speed(task):
+    """``--task T --params mission_2026.yaml``: T's block, the mission's search, alone.
+
+    The buoy lap (round the speed mark and back through its gate) and the marina, each
+    from the start at 0.29 m/s with no turn in place, within T's own stretched limit.
+    """
+    from mhseals_nav.tasks.host import MissionHost
+    params = load_params(task, config_path('mission_2026.yaml'))
+    assert params['timeout'] == params['time_limit'] and params['search']['task'] == task
+    world = Slow(params, reach=REACH, course=COURSE_2026, speed=0.286, host=False)
+    world.host = MissionHost(task, params, world, world.sink, lambda: world.now)
+    outcome, _ = world.run(1500.0)
+    names = world.names()
+    assert outcome == 'SUCCESS'
+    assert not any(g.stalled for g in world.goals if not g.reverse)
+    assert ('speed_finished' if task == 'speed_challenge' else 'undocked') in names

@@ -10,7 +10,9 @@ import math
 
 # sigma: 1-sigma position uncertainty in m (None when the source gives none).
 # prior: loaded from the course map and not yet seen this run.
-Track = namedtuple('Track', 'label x y confidence sigma static prior id')
+# score, hits: the tracker's class score (EMA) and its associated detections (None: unknown).
+Track = namedtuple('Track', 'label x y confidence sigma static prior id score hits',
+                   defaults=(None, None))
 
 MOTION_STATIC, SOURCE_PRIOR = 1, 1  # mhseals_nav/msg/Track constants
 
@@ -23,8 +25,15 @@ def from_track_array(message):
         sigma = math.sqrt(max(cov[0] + cov[7], 0.0) / 2) if any(cov) else None
         tracks.append(Track(t.class_id, t.pose.pose.position.x, t.pose.pose.position.y,
                             float(t.confidence), sigma, t.motion == MOTION_STATIC,
-                            t.source == SOURCE_PRIOR, str(t.id)))
+                            t.source == SOURCE_PRIOR, str(t.id),
+                            _number(t, 'class_score', float), _number(t, 'hits', int)))
     return tracks
+
+
+def _number(message, field, kind):
+    """The track's ``field`` as ``kind``, None when the message has none (an older source)."""
+    value = getattr(message, field, None)
+    return None if value is None else kind(value)
 
 
 def remember(memory, seen, now, horizon=5.0, separation=1.0, horizons=None, exclusive=()):

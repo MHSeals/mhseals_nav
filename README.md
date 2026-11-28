@@ -143,7 +143,7 @@ ros2 run mhseals_nav run_task --list
 ros2 run mhseals_nav run_task --task mission --params config/tasks/mission_crane.yaml --ros-args -p use_sim_time:=true
 ```
 
-`--profile qualifying|finals` overlays `config/tasks/profiles/<name>.yaml` on the mission. While a task runs, the runner sends zero velocity to `/cmd_vel_nav` whenever Nav2 has been silent for 0.3 s (between goals, after an abort, during the recovery Wait), so the boat keeps station; the zeros stop at an override, a refusal or the end of the run.
+One task as a mission runs it (its block of the mission YAML, the mission's search area and capabilities, its `time_limit`): `astro task --task speed_challenge --params config/tasks/mission_2026.yaml`. `--profile qualifying|finals` overlays `config/tasks/profiles/<name>.yaml` on the mission. While a task runs, the runner sends zero velocity to `/cmd_vel_nav` whenever Nav2 has been silent for 0.3 s (between goals, after an abort, during the recovery Wait), so the boat keeps station; the zeros stop at an override, a refusal or the end of the run.
 
 The RoboBoat 2025 tasks (handbook section 3.2; task 5, the deliveries, is not attempted):
 
@@ -172,7 +172,7 @@ Parameters (class labels, distances, routes, timeouts) are in `config/tasks/<tas
 
 It exits 0 on success, 1 on failure, 2 on timeout and 3 when a human override (command_mux's latched state, `runner.yaml` `mux_state_topic`, naming rc, manual or hold, or no state within `mux_state_max_age`; at the start it waits `mux_start_wait_s` for the first) stopped it; a Nav2 goal cancelled by anyone but the task counts as an override. A task never resumes after an override, and one started while a human has control refuses to start (exit 4, "human has control"). On exit it waits up to `exit_settle_s` (`config/tasks/runner.yaml`) until Nav2 holds none of its goals.
 
-Commissioning tasks `pair_test` (cross the nearest red/green pole pair and back) and `circle_test` (circle the nearest yellow buoy) use the same stack and `config/tasks/<task>.yaml`; start localization, tracking and Nav2 first and run one task at a time.
+Commissioning tasks `pair_test` (cross the nearest red/green pole pair and back) and `circle_test` (circle the nearest buoy of its `mark` class, only one the tracker trusts: `trust` class score and hits; e.g. `astro task --task circle_test --set mark=red_buoy`) use the same stack. `--set KEY=VALUE` changes one setting for a run (a YAML value, dotted into a block; an unknown key is refused) and `config/tasks/<task>.yaml`; start localization, tracking and Nav2 first and run one task at a time.
 
 ### RTK corrections
 

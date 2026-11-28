@@ -50,6 +50,26 @@ commands:
       - ros2 run mhseals_nav rtk base --source ntrip
       - ros2 run mhseals_nav rtk base /dev/ttyACM0 --source local --survey
 
+  - name: magcal
+    run: ros2 run mhseals_nav magcal
+    level: core
+    host: boat_computer
+    needs: [localization]
+    summary: Calibrate the compass and check it - an RTK straight leg or a known heading (42006), the onboard calibration, the mount orientation, a full-turn check.
+    notes: Every FCU write needs --send (or restore); a COMPASS_* snapshot is written first, and restore FILE puts its offsets back.
+    details: >-
+      leg (water) takes the true heading from an RTK straight leg, carried by the gyro to the stop; yaw --yaw-deg D
+      (land) from a known bearing. orient scores every COMPASS_ORIENT against the gyro while the boat is tilted and
+      turned; check wants a slow full turn: the level field centred (under 0.1) and the heading within 5 deg.
+    params:
+      - {name: mode, required: true, choices: [leg, yaw, orient, full, check, restore], description: 'What to do: leg and yaw calibrate at a true heading, full is the onboard calibration, orient and check only read.'}
+      - {name: --send, type: bool, description: 'Write to the FCU (leg, yaw, full); without it the command is only printed.'}
+      - {name: --yaw-deg, description: 'True heading of the bow, degrees from true north (yaw, check).'}
+    examples:
+      - ros2 run mhseals_nav magcal leg
+      - ros2 run mhseals_nav magcal yaw --yaw-deg 212.5 --send
+      - ros2 run mhseals_nav magcal check --yaw-deg 212.5
+
   - name: rtk status
     run: ros2 run mhseals_nav rtk status
     level: core
@@ -83,8 +103,10 @@ commands:
       - {name: --task, required: true, choices_from: ros2 run mhseals_nav run_task --list, description: 'The task to run, e.g. nav_channel, or mission for the whole run.'}
       - {name: --params, type: path, default: auto, description: 'A settings file for the task, e.g. config/tasks/mission_crane.yaml; auto is the task''s own.'}
       - {name: --profile, choices: [qualifying, finals], default: auto, description: "Which competition round's settings to use: qualifying or finals; auto keeps the mission's own."}
+      - {name: --set, default: none, description: 'Change one setting of the task for this run, KEY=VALUE (give it again for more), e.g. mark=red_buoy; a key the task does not have is refused.'}
     examples:
       - ros2 run mhseals_nav run_task --task nav_channel
+      - ros2 run mhseals_nav run_task --task circle_test --set mark=red_buoy --set circle_radius=3.0 --set circle_clockwise=false
       - ros2 run mhseals_nav run_task --task mission --params config/tasks/mission_crane.yaml --ros-args -p use_sim_time:=true
 
   - name: trial

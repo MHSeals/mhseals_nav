@@ -1,8 +1,11 @@
-# Find a yellow buoy, circle it once, then restore the starting map pose.
-mark: yellow_buoy
+# Find a buoy of the mark class, circle it once, then restore the starting map pose.
+# Change any of these for one run: run_task --task circle_test --set mark=red_buoy
+mark: yellow_buoy      # the tracker's class id to circle
+# Only a track this well scored and seen is circled: a weak ghost of the class is not.
+trust: {min_score: 0.5, min_hits: 10}
 search_distance: 15.0  # m of forward search; failure if no yellow buoy is found
 circle_radius: 3.0     # m from the buoy centre
-circle_clockwise: false
+circle_clockwise: false  # false: counter-clockwise
 circle_points: 12
 time_limit: 240.0
 timeout: 240.0

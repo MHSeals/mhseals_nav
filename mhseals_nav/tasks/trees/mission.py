@@ -219,11 +219,14 @@ def plan(params):
     """Return the optional tasks' budget rows (name, points, expected_s, needs) in order.
 
     The first task and the ``mandatory`` ones (the exit) are not chosen: they always run.
+    An ``agenda`` task always has its row, first or not: the layout's plan picks it.
     """
+    agenda = params.get('agenda') or ()
     return [{'name': name, 'points': params[name].get('points', 1.0),
              'expected_s': params[name].get('expected_s', 0.0),
              'needs': params[name].get('needs') or []}
-            for name in params['tasks'][1:] if name not in mandatory(params)]
+            for index, name in enumerate(params['tasks'])
+            if (index > 0 or name in agenda) and name not in mandatory(params)]
 
 
 def build(params):

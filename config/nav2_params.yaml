@@ -60,7 +60,6 @@ controller_server:
       model_dt: 0.1             # = 1 / controller_frequency
       batch_size: 600
       iteration_count: 1
-      open_loop: false          # Nav2 default: the optimizer starts from the measured velocity
       # Blend more samples and sample closer to the last plan: with noisy odometry the single
       # best sample jumps between cycles. Crane pair_test (3 seeds, fcu velocity noise 0.05)
       # against temperature 0.1 and stds 0.15/0.10/0.25: /cmd_vel_nav sign changes 0.28 -> 0.11 Hz,

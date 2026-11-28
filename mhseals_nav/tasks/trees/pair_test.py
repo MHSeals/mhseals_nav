@@ -21,8 +21,9 @@ def build(params):
                      after=params['clearance']),
         Navigate('a few metres beyond', 'pair_out_end'),
         PlanReturn('plan turn', 'pair_turn', 'pair_out_end'),
-        # Finish a separate single-pose turn before beginning the return route.
-        Navigate('turn around', 'pair_turn', precise=True),
+        # Finish a separate single-pose turn before beginning the return route; it goes
+        # out as a turn while moving (interface.Navigator), never one on the spot.
+        Navigate('turn around', 'pair_turn'),
         Report('report turn', 'pair_turned'),
         PlanGatePass('plan crossing back', 'pair_back', 'pair_gate', back=True,
                      after=params['clearance']),

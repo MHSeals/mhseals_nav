@@ -18,12 +18,17 @@ def config_path(name):
 def load_params(task, path=None, profile=None):
     """Load a task's YAML; for the mission, each task's own YAML under its name.
 
+    A task given a mission's YAML (one with ``tasks``) runs as that mission runs it
+    (``from_mission``): ``--task docking --params config/tasks/mission_2026.yaml``.
+
     A mission then takes its ``profile`` (the argument, else the YAML's own key): the
     overlay config/tasks/profiles/<profile>.yaml, merged key by key, may only change
     keys the mission already has. A ``timeslot`` {slot_s, setup_reserve_s} sets the
     run's ``timeout`` (the run budget): what the slot leaves once set-up is kept back.
     """
     params = read(path or config_path(f'{task}.yaml'))
+    if task != 'mission' and 'tasks' in params:
+        return from_mission(task, load_params('mission', path, profile))
     if task == 'mission':
         for name in params['tasks']:
             params[name] = {**load_params(name), **params.get(name, {})}
@@ -35,6 +40,51 @@ def load_params(task, path=None, profile=None):
                 params.setdefault(name, load_params(name))
             params['profile'] = profile
         params = timeslot(params)
+    return params
+
+
+def setting(params, assignment):
+    """Return ``params`` with one ``KEY=VALUE`` (``run_task --set``) applied: a key it already has.
+
+    KEY may be dotted into a block (``docking.berth=1.4``); VALUE is read as YAML, so
+    ``false``, ``3`` and ``[1, 2]`` are what they look like. A key the task does not
+    have is refused: a typo must not run with the default.
+    """
+    import yaml
+    key, sep, text = assignment.partition('=')
+    if not sep or not key:
+        raise ValueError(f'--set {assignment!r}: KEY=VALUE')
+    *path, last = key.split('.')
+    params = dict(params)
+    block = params
+    for part in path:
+        if not isinstance(block.get(part), dict):
+            raise KeyError(f'--set {key}: no block {part!r}')
+        block[part] = dict(block[part])
+        block = block[part]
+    if last not in block:
+        raise KeyError(f'--set {key}: not a setting of this task ({", ".join(sorted(block))})')
+    block[last] = yaml.safe_load(text)
+    return params
+
+
+def from_mission(task, mission):
+    """Return one task's params from a loaded mission: as the mission runs it, alone.
+
+    Its block (its own YAML under the mission's), with the mission's search settings
+    and capabilities, as trees/mission.py hands them; its ``time_limit`` bounds the run.
+    """
+    if task not in mission:
+        raise KeyError(f"{task} is not one of this mission's tasks {mission['tasks']}")
+    params = dict(mission[task])
+    if 'time_limit' in params:  # the mission's limit for it, not the task YAML's own
+        params['timeout'] = params['time_limit']
+    params['search'] = {**(mission.get('search') or {}), 'task': task,
+                        **(params.get('search') or {})}
+    params['capabilities'] = mission.get('capabilities') or {}
+    for key in ('runner', 'conditions', 'map_frame'):
+        if key in mission:
+            params.setdefault(key, mission[key])
     return params
 
 

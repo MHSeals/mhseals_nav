@@ -55,18 +55,19 @@ class PlanCircle(Leaf):
     """
 
     def __init__(self, name, key, labels, radius, clockwise, points=6, direction=None,
-                 done=None, separation=1.5):
+                 done=None, separation=1.5, trust=None):
         """``direction`` is (key, {value: clockwise}): a colour read on the way wins.
 
         ``done`` names a key listing targets already circled (xy): those within
-        ``separation`` are skipped. The chosen target's xy goes to ``key``_at.
+        ``separation`` are skipped. The chosen target's xy goes to ``key``_at. ``trust``
+        (Leaf.labelled) keeps a weak look-alike from being the target.
         """
         super().__init__(name, reads=tuple(k for k in ((direction or (None,))[0], done) if k),
                          writes=(key, key + '_rest', key + '_target', key + '_entry',
                                  key + '_at'))
         self.key, self.labels, self.radius = key, tuple(labels), radius
         self.clockwise, self.points, self.direction = clockwise, points, direction
-        self.done, self.separation = done, separation
+        self.done, self.separation, self.trust = done, separation, trust
 
     def turn(self, label):
         """Clockwise or not: the colour read under ``direction``, else the configured way."""
@@ -84,8 +85,9 @@ class PlanCircle(Leaf):
         pose = self.board.pose
         done = (self.board.get(self.done) or []) if self.done and self.board.exists(
             self.done) else []
-        targets = [(label, x, y) for label, x, y in self.board.objects if label in self.labels
-                   and all(math.dist((x, y), d) > self.separation for d in done)]
+        targets = [(label, x, y) for label in self.labels
+                   for x, y in self.labelled(label, trust=self.trust)
+                   if all(math.dist((x, y), d) > self.separation for d in done)]
         if pose is None or not targets:
             return Status.FAILURE
         label, x, y = min(targets, key=lambda t: math.dist(t[1:], pose[:2]))
