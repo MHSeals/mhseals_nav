@@ -142,3 +142,64 @@ def test_a_jump_while_following_never_passes_through_as_a_step():
     rows += run(guard, 26.0, 30.0, 0.3 + math.radians(120), field=3.0)   # jumps while following
     steps = [abs(wrap(b[1] - a[1])) for a, b in zip(rows, rows[1:])]
     assert max(steps) <= p['slew'] * DT + 1e-9                    # slewed, never stepped
+
+
+# ---- course aid -----------------------------------------------------------------------------
+
+LAT, LON = 32.69, -97.21
+
+
+def leg(guard, start, seconds, course, error, speed=0.9, sigma=0.013, astern=False, rate=0.0):
+    """A straight run on ``course`` (ENU rad) with the FCU ``error`` off; fixes 5 Hz, IMU 100 Hz."""
+    rows, t, east, north = [], start, 0.0, 0.0
+    sign = -1.0 if astern else 1.0
+    while t < start + seconds - 1e-9:
+        guard.mag(t, 0.25, 0.0, 0.4)
+        if round(t * 100) % 20 == 0:
+            east += sign * speed * 0.2 * math.cos(course)
+            north += sign * speed * 0.2 * math.sin(course)
+            guard.fix(t, LAT + math.degrees(north / 6371000.0),
+                      LON + math.degrees(east / (6371000.0 * math.cos(math.radians(LAT)))), sigma)
+        rows.append((t, *guard.imu(t, wrap(course + error), rate)))
+        t = round(t + DT, 6)
+    return rows
+
+
+@pytest.mark.parametrize('astern', [False, True])
+def test_the_course_aid_corrects_a_steady_compass_error_on_a_straight_rtk_run(astern):
+    p = params()
+    guard = seeded(p, heading=wrap(0.8 + math.radians(36)))
+    rows = leg(guard, 6.0, 40.0, 0.8, math.radians(36), astern=astern)
+    assert abs(wrap(rows[-1][1] - 0.8)) < math.radians(1)                # the true heading
+    steps = [abs(wrap(b[1] - a[1])) for a, b in zip(rows, rows[1:])]
+    assert max(steps) <= 0.5 * p['slew'] * 0.2 + 1e-9                   # never a step
+    assert guard.trusted and guard.state()['aid_bins'] == 1
+
+
+@pytest.mark.parametrize('why', ['poor fix', 'turning', 'slow'])
+def test_the_course_aid_learns_nothing_from_a_poor_fix_a_turn_or_a_slow_run(why):
+    guard = seeded(heading=0.8)
+    leg(guard, 6.0, 20.0, 0.8, 0.3, sigma=1.0 if why == 'poor fix' else 0.013,
+        rate=0.2 if why == 'turning' else 0.0, speed=0.2 if why == 'slow' else 0.9)
+    assert guard.aid == {} and guard.correction(0.8) == 0.0
+
+
+def test_the_course_aid_is_by_heading_and_interpolates_between_learned_headings():
+    guard = seeded(heading=0.0)
+    guard.aid = {0: math.radians(10), 3: math.radians(40)}               # bins of 30 deg
+    assert guard.correction(math.radians(15)) == pytest.approx(math.radians(10))
+    assert guard.correction(math.radians(105)) == pytest.approx(math.radians(40))
+    assert guard.correction(math.radians(60)) == pytest.approx(math.radians(25))
+    assert guard.correction(math.radians(-90)) == pytest.approx(math.radians(40 - 30 * 5.5 / 9))  # via 360
+
+
+def test_the_output_starts_once_the_compass_has_been_trusted_start_or_after_hold():
+    p = params(start=3.0, hold=30.0)
+    guard = HeadingGuard(p)
+    run(guard, 0.0, 8.0, 0.3)            # seed 5 s, then trusted: good since the first sample
+    assert guard.ready(8.0)
+    bent = HeadingGuard(p)
+    run(bent, 0.0, 10.0, 0.3, field=lambda t: 1.0 if t < 5.5 else 3.0)
+    assert not bent.ready(10.0)
+    run(bent, 10.0, 21.0, 0.3, field=3.0)
+    assert bent.ready(31.0)

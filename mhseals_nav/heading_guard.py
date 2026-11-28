@@ -19,6 +19,20 @@ Output heading = gyro-integrated heading + offset. While trusted the offset is t
 healthy compass passes straight through. After a hold it moves at most ``slew`` rad/s, and a
 disagreement over ``jump`` is taken only once it has stood ``accept`` seconds with no jump (the
 FCU EKF has reconverged). While held, the yaw variance grows by ``drift`` rad/s of gyro drift.
+
+The course aid corrects the compass, it never replaces it: a fix that is good to ``aid_sigma``
+(RTK) while the boat goes straight (|yaw rate| <= ``aid_rate``) at ``aid_speed`` or more gives
+the true course over ``aid_window``. Ahead or astern (within 90 deg of the heading), its
+difference from the output heading is learned into one of ``aid_bins`` heading bins, with time
+constant ``aid_time`` and at most half ``slew``; the output heading adds the correction of its
+own heading, interpolated between learned bins (none learned: no correction). A compass that is
+wrong by heading (hard iron) is so corrected at every heading the boat has driven; the field and
+jump checks still judge the FCU heading itself. A current or wind crab is learned as compass
+error: keep ``aid_speed`` well above the drift.
+
+``ready`` gates the node's output: /imu/raw starts once the compass has been trusted ``start``
+seconds (or ``hold`` seconds have passed), so navsat_transform does not take its datum from a
+heading the FCU has not settled on yet.
 Angles are radians, times seconds. The core has no ROS: bag replays and tests drive it directly.
 """
 from collections import deque
@@ -27,7 +41,9 @@ import math
 import statistics
 
 PARAMETERS = ('field_low', 'field_high', 'jump', 'window', 'recover', 'accept', 'slew', 'drift',
-              'seed', 'field_time', 'hold')
+              'seed', 'field_time', 'hold', 'start', 'aid_speed', 'aid_sigma', 'aid_rate',
+              'aid_window', 'aid_time', 'aid_bins')
+FIX_TOPIC = '/gps/fix'   # the stack's fix (mavros_odometry's, with the receiver's covariance)
 MAG_STALE = 1.0     # s: a magnetometer sample older than this says nothing about the field now
 
 
@@ -57,6 +73,12 @@ class HeadingGuard:
         self.field = None           # usual |B|
         self.seeding, self.started = [], None
         self.ratio, self.mag_time = None, None   # the last |B| / usual, and when
+        self.first = None           # time of the first heading sample
+        self.heading = None         # the guarded heading before the course aid
+        self.rates = deque()        # (time, yaw rate) over the aid window
+        self.fixes = deque()        # (time, east, north) over the aid window
+        self.origin = None          # (lat, lon) the fixes are measured from
+        self.aid = {}               # heading bin -> learned correction (rad)
 
     # ---- inputs -----------------------------------------------------------------------------
 
@@ -87,7 +109,7 @@ class HeadingGuard:
         """
         p = self.params
         if self.gyro is None:
-            self.gyro, self.offset, self.last = 0.0, wrap(heading), t
+            self.gyro, self.offset, self.last, self.first = 0.0, wrap(heading), t, t
         dt = min(max(t - self.last, 0.0), 0.5)    # a gap or a clock step must not spin the gyro
         self.gyro += rate * dt
         self.last = t
@@ -98,10 +120,70 @@ class HeadingGuard:
         self._judge(t, measured)
         if self.trusted or self.following:
             self._follow(t, dt, measured)
-        out = wrap(self.gyro + self.offset)
+        self.rates.append((t, rate))
+        while self.rates and t - self.rates[0][0] > p['aid_window']:
+            self.rates.popleft()
+        self.heading = wrap(self.gyro + self.offset)
+        out = wrap(self.heading + self.correction(self.heading))
         if self.trusted:
             return out, None
         return out, (p['drift'] * min(t - self.bad_since, p['hold'])) ** 2
+
+    def fix(self, t, lat, lon, sigma):
+        """Take a position fix (deg) and its horizontal standard deviation (m); learn the aid."""
+        p = self.params
+        if self.origin is None:
+            self.origin = (lat, lon)
+        east = math.radians(lon - self.origin[1]) * 6371000.0 * math.cos(math.radians(self.origin[0]))
+        north = math.radians(lat - self.origin[0]) * 6371000.0
+        if not (math.isfinite(sigma) and sigma <= p['aid_sigma']):
+            self.fixes.clear()          # a poor fix breaks the leg
+            return
+        self.fixes.append((t, east, north))
+        while len(self.fixes) > 1 and t - self.fixes[1][0] >= p['aid_window']:
+            self.fixes.popleft()
+        t0, e0, n0 = self.fixes[0]
+        if (self.heading is None or t - t0 < p['aid_window'] * 0.8 or not self.rates
+                or max(abs(r) for _, r in self.rates) > p['aid_rate']):
+            return
+        if math.hypot(east - e0, north - n0) / (t - t0) < p['aid_speed']:
+            return
+        heading = self.heading
+        error = wrap(math.atan2(north - n0, east - e0) - (heading + self.correction(heading)))
+        if abs(error) > math.pi / 2:    # astern
+            error = wrap(error + math.pi)
+        dt = t - self.fixes[-2][0]      # this fix's share of the learning
+        step = error * min(1.0, dt / p['aid_time'])
+        limit = 0.5 * p['slew'] * dt
+        k = self._bin(heading)
+        self.aid[k] = self.aid.get(k, self.correction(heading)) + max(-limit, min(limit, step))
+
+    def _bin(self, heading):
+        n = max(1, int(round(self.params['aid_bins'])))
+        return int((heading % (2 * math.pi)) / (2 * math.pi) * n) % n
+
+    def correction(self, heading):
+        """The learned course correction at ``heading``: interpolated between learned bins."""
+        if not self.aid:
+            return 0.0
+        n = max(1, int(round(self.params['aid_bins'])))
+        width = 2 * math.pi / n
+        x = (heading % (2 * math.pi)) / width - 0.5      # bin centres at integers
+        learned = sorted(self.aid)
+        if len(learned) == 1:
+            return self.aid[learned[0]]
+        below = max((k for k in learned if k <= x), default=learned[-1] - n)
+        above = min((k for k in learned if k > x), default=learned[0] + n)
+        lo, hi = self.aid[below % n], self.aid[above % n]
+        return lo + (hi - lo) * (x - below) / (above - below)
+
+    def ready(self, t):
+        """Whether the output may start: trusted ``start`` s, or ``hold`` s since the first sample."""
+        if self.first is None:
+            return False
+        if self.trusted and self.good_since is not None and t - self.good_since >= self.params['start']:
+            return True
+        return t - self.first >= self.params['hold']
 
     # ---- decisions --------------------------------------------------------------------------
 
@@ -162,7 +244,10 @@ class HeadingGuard:
         return {'trusted': self.trusted, 'reason': self.reason,
                 'field_ratio': None if self.ratio is None else round(self.ratio, 3),
                 'offset_deg': None if self.offset is None else round(math.degrees(self.offset), 2),
-                'held_s': held, 'pending': self.pending is not None}
+                'held_s': held, 'pending': self.pending is not None,
+                'aid_deg': (None if self.heading is None or not self.aid
+                            else round(math.degrees(self.correction(self.heading)), 2)),
+                'aid_bins': len(self.aid)}
 
 
 # ---- ROS ------------------------------------------------------------------------------------
@@ -213,7 +298,7 @@ def main(args=None):
     from rclpy.executors import ExternalShutdownException
     from rclpy.node import Node
     from rclpy.qos import DurabilityPolicy, QoSProfile, qos_profile_sensor_data
-    from sensor_msgs.msg import Imu, MagneticField
+    from sensor_msgs.msg import Imu, MagneticField, NavSatFix
     from std_msgs.msg import String
 
     from .odometry_configuration import resolve_odometry
@@ -236,13 +321,21 @@ def main(args=None):
     latched = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
     status = node.create_publisher(String, '/localization/heading_guard', latched)
     last = {'state': None}
+    started = {'yes': False}
 
     def now():
         return node.get_clock().now().nanoseconds * 1e-9
 
     def receive(message):
         try:
-            out.publish(guarded(message, guard, now(), copy=False))
+            t = now()
+            message = guarded(message, guard, t, copy=False)
+            if not started['yes']:
+                if not guard.ready(t):
+                    return
+                started['yes'] = True
+                node.get_logger().info(f'heading settled ({guard.reason}): /imu/raw starts')
+            out.publish(message)
         except Exception as error:     # never stall /imu/raw: the EKFs need every sample
             node.get_logger().warning(
                 f'heading guard: {type(error).__name__}: {error}; passing the FCU attitude',
@@ -267,6 +360,14 @@ def main(args=None):
     node.create_subscription(Imu, '/mavros/imu/data', receive, qos_profile_sensor_data)
     node.create_subscription(MagneticField, '/mavros/imu/mag', receive_mag,
                              qos_profile_sensor_data)
+    def receive_fix(message):
+        if message.status.status < 0:
+            return
+        c = message.position_covariance
+        guard.fix(now(), message.latitude, message.longitude,
+                  math.sqrt(max(c[0], c[4])) if message.position_covariance_type else math.inf)
+
+    node.create_subscription(NavSatFix, FIX_TOPIC, receive_fix, qos_profile_sensor_data)
     node.create_timer(0.5, report)
     try:
         rclpy.spin(node)

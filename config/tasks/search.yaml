@@ -68,6 +68,9 @@ pair: null
 cue_weight: 8.0
 cue_spread_deg: 30.0
 
+# The strategies' order, cheapest first; a task may put another first, e.g. [sweep]
+# to mow its regions before any view (one left out follows in this order).
+order: [head_for, priors, scan, next_view, sweep]
 enable:
   head_for: true
   priors: true

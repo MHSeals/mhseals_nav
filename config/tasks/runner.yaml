@@ -25,3 +25,13 @@ reach:
                           # the lake goal checker's 0.8, so the controller finishes the rest)
   turn_step: 3.0          # m out along the new heading a look or turn in place becomes
   lead_in: 3.0            # m before an end, on its heading, where the boat lines up
+# Nav2 giving up at once from the same spot (beside an obstacle's inflation the
+# controller fails at the start of every goal): after `aborts` such goals in a row the
+# boat backs straight away `back_m` with Nav2's BackUp, then drives the same route again.
+unstick:
+  aborts: 3               # goals in a row, each aborted within within_s having moved under moved_m
+  within_s: 5.0           # s
+  moved_m: 0.3            # m
+  back_m: 1.5             # m straight back (BackUp stops itself at an obstacle behind)
+  speed: 0.1              # m/s, the velocity smoother's reverse limit
+  seconds: 30.0           # s allowed for it

@@ -28,4 +28,8 @@ controller_server:
       # MPPI changes wz only 0.005 rad/s per step from the measured rate, cannot brake a turn and swung
       # +-1.4 rad on a 90 deg goal until timeout; at 0.25 it reached it.
       az_max: 0.25
+      # Over the state file's ax 0.0682 (derived by a lag rule, never measured): boat bag 155553 (11-28)
+      # accelerated from 0 at 0.64-0.84 m/s^2, coasted down at 0.24-0.27 and reversed at 0.41.
+      ax_max: 0.3
+      ax_min: -0.3
       retry_attempt_limit: 4        # 2: more resets before a fail throws (a buoy flicker in the costmap)

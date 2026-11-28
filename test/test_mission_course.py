@@ -1015,3 +1015,52 @@ def test_one_task_runs_alone_as_the_mission_runs_it_at_the_slow_boats_speed(task
     assert outcome == 'SUCCESS'
     assert not any(g.stalled for g in world.goals if not g.reverse)
     assert ('speed_finished' if task == 'speed_challenge' else 'undocked') in names
+
+
+class Beside(Course):
+    """The boat starts beside an obstacle Nav2's controller cannot start next to.
+
+    Any goal sent within ``near`` m of ``obstacle`` is given up 1.5 s on ("Optimizer
+    fail"), the boat unmoved; a BackUp moves it straight back its distance.
+    """
+
+    def __init__(self, params, obstacle, near, **kwargs):
+        super().__init__(params, **kwargs)
+        self.obstacle, self.near, self.backed = obstacle, near, 0
+
+    def send(self, route, precise=False, quiet=False, why='', reverse=None):
+        goal = super().send(route, precise, quiet, why, reverse)
+        goal.reverse, goal.sent = reverse, self.now
+        goal.blocked = reverse is None and math.dist(self.pose[:2], self.obstacle) < self.near
+        return goal
+
+    def drive(self):
+        goal = self.goal
+        if goal is None or goal.done:
+            return
+        if goal.reverse is not None:
+            x, y, yaw = self.pose
+            back = goal.reverse[0]
+            self.pose = (x - back * math.cos(yaw), y - back * math.sin(yaw), yaw)
+            goal.done, goal.status, self.backed = True, 'SUCCEEDED', self.backed + 1
+        elif goal.blocked:
+            if self.now - goal.sent >= 1.5:
+                goal.done, goal.status = True, 'ABORTED'
+        else:
+            super().drive()
+
+
+def test_a_boat_started_beside_an_obstacle_backs_away_and_searches_on():
+    """Every goal from beside a pole fails at once: after three the boat backs away, then drives.
+
+    Without it the search spent its views from the same spot and failed unmoved.
+    """
+    from mhseals_nav.tasks.host import MissionHost
+    params = load_params('speed_challenge', config_path('mission_2026.yaml'))
+    world = Beside(params, obstacle=(1.0, -0.8), near=1.6, course=COURSE_2026, host=False)
+    world.host = MissionHost('speed_challenge', params, world, world.sink, lambda: world.now)
+    outcome, _ = world.run(120.0)
+    decisions = [d['reason'] for e, d in world.events if e == 'decision']
+    assert outcome == 'RUNNING', decisions[-6:]
+    assert world.backed >= 1 and any(r.endswith('backing away') for r in decisions)
+    assert math.dist(world.pose[:2], (0.0, 0.0)) > 5.0  # searching on, away from the pole

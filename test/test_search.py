@@ -282,3 +282,12 @@ def test_head_for_follows_a_moving_guess_only_head_moves_times(cfg):
     assert world.run(ticks=2000) == 'FAILURE'
     assert len(world.goals) == 1 + cfg['head_moves']
     assert all(g.why.startswith('head for the likely dock') for g in world.goals)
+
+
+def test_a_task_may_put_the_sweep_first_and_an_unknown_strategy_is_refused():
+    """``order`` sets which strategy goes first; those it leaves out keep the default order."""
+    tree = search.search('find', ('yellow_buoy',), search.load_config({'order': ['sweep']}))
+    assert [c.name for c in tree.children] == [
+        'find seen', 'find sweep', 'find head_for', 'find priors', 'find scan', 'find next_view']
+    with pytest.raises(ValueError):
+        search.search('find', ('yellow_buoy',), search.load_config({'order': ['sweeep']}))

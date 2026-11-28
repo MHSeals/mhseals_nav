@@ -78,9 +78,11 @@ class Driver(Leaf):
         # goal_retries (sends of one route) and refusal_s: config/tasks/runner.yaml
         self.limits = kwargs.get('runner') or load_config('runner')
 
+    unsticks = True  # backs away when Nav2 cannot start from here (runner.yaml unstick)
+
     def initialise(self):
         self.goal = self.old = self.queued = self.outcome = self.anchor = None
-        self.superseded = []
+        self.superseded, self.backing = [], None
 
     def drive(self, route, precise=False, why=''):
         if not route or self.navigator is None:
@@ -121,12 +123,18 @@ class Driver(Leaf):
             if not self.old.done:
                 return 'RUNNING'
             self.old = None
+        if self.backing is not None:  # backing away, then the same route again
+            if not self.backing.done:
+                return 'RUNNING'
+            self.backing, self.goal = None, None
+            if self.queued is not None:
+                self.queued['tries'] = 0
         now = self.board.now
         self.superseded = [goal for goal in self.superseded if not goal.done]
         if self.queued is not None and self.goal is None:
             q = self.queued
             self.goal = self.submit(q)
-            q['tries'], q['sent'] = q['tries'] + 1, now
+            q['tries'], q['sent'], q['from'] = q['tries'] + 1, now, self.board.pose
             if self.goal is None:
                 self.drop_superseded()
                 self.queued, self.outcome = None, 'REJECTED'
@@ -152,6 +160,8 @@ class Driver(Leaf):
             return self.driving()
         if refused:  # the replacement never took over: stop the old route
             self.drop_superseded()
+        if self.stuck(status, q, now):
+            return 'RUNNING'
         if (status == 'CANCELED' and not getattr(self.goal, 'cancel_requested', False)
                 and self.preempt is not None):
             # Not the task's cancel: a human (the TUI revokes before the authority
@@ -159,6 +169,33 @@ class Driver(Leaf):
             self.preempt('goal cancelled outside the task')
         self.goal, self.queued, self.outcome = None, None, status
         return status
+
+    def stuck(self, status, q, now):
+        """Back away once Nav2 has given up at once, from the same spot, ``aborts`` times running.
+
+        Beside an obstacle's inflation the controller can fail at the start of every goal
+        ("Optimizer fail"), whichever view the task picks next. The count is the run's
+        (kept on the navigator), so it spans leaves; a goal that moved or arrived clears
+        it. Then a straight BackUp of ``back_m`` (runner.yaml ``unstick``) goes out and
+        the same route is sent again from there (True: backing away now).
+        """
+        cfg, pose, nav = self.limits.get('unstick'), self.board.pose, self.navigator
+        if not cfg or not self.unsticks or q is None or pose is None or q.get('from') is None:
+            return False
+        quick = (status == 'ABORTED' and now - q['sent'] <= cfg['within_s']
+                 and math.dist(pose[:2], q['from'][:2]) < cfg['moved_m'])
+        count = getattr(nav, 'stuck_aborts', 0) + 1 if quick else 0
+        nav.stuck_aborts = count
+        if count < cfg['aborts']:
+            return False
+        nav.stuck_aborts = 0
+        self.backing = nav.send([tuple(pose)], why='back away: Nav2 cannot start here',
+                                reverse=(cfg['back_m'], cfg['speed'], cfg['seconds']))
+        if self.backing is None:  # no backup server, or the run is closed
+            return False
+        self.decide('unstick', f'{cfg["aborts"]} goals given up at once: backing away')
+        self.goal = None
+        return True
 
     def action(self, route, precise):
         """Which Nav2 action this leaf sends ``route`` to."""
@@ -258,6 +295,8 @@ class BackOut(Navigate):
     is not a refusal to resend 30 times: the boat holds still ``pause`` seconds, for
     the costmap to settle, before each retry.
     """
+
+    unsticks = False  # it is the backing away
 
     def __init__(self, name, key, speed, seconds, resends, pause, **kwargs):
         super().__init__(name, key, **kwargs)

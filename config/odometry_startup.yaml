@@ -30,5 +30,14 @@ heading_drift: 0.0087         # 0.5 deg/s: yaw sigma growth while the heading is
 heading_seed: 5.0             # the usual field strength: the median over the first seconds
 heading_field_time: 60.0      # then it follows trusted samples this slowly
 heading_hold: 30.0            # a bent field holds the heading this long at most, then the FCU is followed slowly
+heading_start: 5.0            # /imu/raw (and so navsat's datum) waits for this long trusted, or heading_hold
+# Course aid: an RTK course while going straight corrects the compass by heading (heading_guard.py).
+# Off: heading_aid_speed above the boat's top speed.
+heading_aid_speed: 0.5        # m/s over the ground; well above any current or wind drift
+heading_aid_sigma: 0.1        # m: the fix's horizontal sigma (RTK)
+heading_aid_rate: 0.05        # rad/s: |yaw rate| for a straight run
+heading_aid_window: 1.0       # s of fixes per course
+heading_aid_time: 5.0         # s: learning time constant (and at most heading_slew / 2)
+heading_aid_bins: 12          # heading bins, 30 deg each
 ekf_delay_standalone: 0.0
 ekf_delay_included: 6.0

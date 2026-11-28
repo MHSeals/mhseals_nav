@@ -610,8 +610,18 @@ def load_config(overrides=None):
 
 
 def search(name, labels, cfg):
-    """Seen, else the enabled strategies cheapest first; FAILURE once all are exhausted."""
+    """Seen, else the enabled strategies in ``order``; FAILURE once all are exhausted.
+
+    ``order`` (search.yaml; a task may set its own) lists strategy names, cheapest first
+    by default; any it leaves out follow in the default order.
+    """
+    known = dict(STRATEGIES)
+    order = list(cfg.get('order') or ())
+    unknown = [key for key in order if key not in known]
+    if unknown:
+        raise ValueError(f'search order: unknown strategies {unknown} (of {list(known)})')
+    order += [key for key, _ in STRATEGIES if key not in order]
     children = [Found(f'{name} seen', labels, cfg)]
-    children += [cls(f'{name} {key}', labels, cfg) for key, cls in STRATEGIES
+    children += [known[key](f'{name} {key}', labels, cfg) for key in order
                  if cfg['enable'].get(key, True)]
     return py_trees.composites.Selector(name, memory=True, children=children)
