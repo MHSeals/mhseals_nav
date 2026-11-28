@@ -7,7 +7,13 @@ presets:
          /command_mux/state, /thrusters/pwm, /mavros/rc/in, /mavros/state, /mavros/battery,
          /odom/local, /odom/global, /odom/mavros, /odom/gps,
          /imu/raw, /mavros/imu/data, /mavros/imu/mag, /localization/heading_guard,
-         /mavros/global_position/raw/fix, /mavros/gpsstatus/gps1/raw, /rtk/status]
+         /mavros/global_position/raw/fix, /mavros/gpsstatus/gps1/raw, /rtk/status,
+         # what a Nav2 stall needs (bag 164902 had none of it): the plans, the costmaps the controller
+         # saw (full grids only when the window moves a cell, else updates), the tracks behind lethal
+         # discs, and the node logs (Optimizer fail and the like)
+         /plan, /local_plan, /local_costmap/costmap, /local_costmap/costmap_updates,
+         /perception/costmap, /perception/costmap_updates, /perception/tracks, /perception/observations,
+         /rosout]
   # lean plus Nav2: plans, goals, costmap updates and the navigator's state (trial runs).
   nav: [/events, /tf, /tf_static,
         /cmd_vel, /cmd_vel_nav, /cmd_vel_effort, /cmd_vel/manual, /cmd_vel/applied,
@@ -18,7 +24,8 @@ presets:
         /plan, /local_plan, /goal_pose, /trajectories, /speed_limit,
         /local_costmap/costmap, /local_costmap/costmap_updates,
         /global_costmap/costmap, /global_costmap/costmap_updates,
-        /perception/costmap, /perception/nearest_obstacle,
+        /perception/costmap, /perception/costmap_updates, /perception/nearest_obstacle,
+        /perception/tracks, /perception/observations, /perception/track_grid, /rosout,
         /navigate_through_poses/_action/feedback, /navigate_through_poses/_action/status,
         /navigate_to_pose/_action/feedback, /navigate_to_pose/_action/status]
   # Everything but images and point clouds (the radio and disk can't take them for long).

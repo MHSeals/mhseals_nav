@@ -24,11 +24,11 @@
     lidar_layer:
       plugin: spatio_temporal_voxel_layer/SpatioTemporalVoxelLayer
       enabled: true
-      voxel_decay: 3.0
+      voxel_decay: 1.5           # 3.0: lake 11-28, lidar specks held the boat; let marks go sooner
       decay_model: 0             # linear, seconds
       voxel_size: 0.05
       track_unknown_space: false
-      mark_threshold: 0
+      mark_threshold: 1          # 0: one voxel marked; a column now needs 2 (0.1 m of height), so water specks do not mark
       update_footprint_enabled: true
       combination_method: 1
       publish_voxel_map: false
@@ -41,7 +41,9 @@
         data_type: PointCloud2
         marking: true
         clearing: true
-        min_obstacle_height: -0.10       # waterline + 0.10: no spray or wave crests
+        min_obstacle_height: 0.0         # -0.10: waterline + 0.20 (lake 11-28: wave and spray returns trapped the boat); a 0.2 m ball still clears it
+        filter: voxel                    # passthrough: voxel_min_points needs it
+        voxel_min_points: 3              # 0: a lone return does not mark
         max_obstacle_height: 3.0
         obstacle_range: 12.0             # the grid's half width
         expected_update_rate: 0.5
