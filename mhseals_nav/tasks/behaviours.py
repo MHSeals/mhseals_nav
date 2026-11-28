@@ -38,6 +38,8 @@ class Leaf(py_trees.behaviour.Behaviour):
     def setup(self, **kwargs):
         self.navigator, self.report = kwargs.get('navigator'), kwargs.get('report')
         self.preempt = kwargs.get('preempt')  # the runner's: end the task, never resume
+        # How each gate is passed (runner.yaml gate_pass), for the leaves that plan gates.
+        self.passing = (kwargs.get('runner') or load_config('runner')).get('gate_pass')
 
     def decide(self, kind, reason, **details):
         """Publish a decision: a short reason the operator reads in the TUI log."""
@@ -497,9 +499,8 @@ class GateRun(Driver):
             if not self.planned:
                 self.decide('execute', f'{len(chain)} gate(s) ahead: through the middle')
             self.planned, self.looks, self.searched = chain, None, 0.0
-            route = geometry.chain(chain, self.corner_side, self.exit_after + self.past)
-            if self.past_lead_in(chain[0], pose):
-                route = route[1:]
+            route = geometry.chain(chain, self.corner_side, self.exit_after + self.past,
+                                   self.passing, pose, self.past_lead_in(chain[0], pose))
             self.drive(route, why=f'between gate {len(self.cleared) + 1} markers')
         state = self.driving()
         if state == 'RUNNING':
@@ -517,9 +518,9 @@ class GateRun(Driver):
             # line, never back (a re-plan would lose a gate whose middle is behind the boat).
             if state == 'SHORT' or self.past_lead_in(self.planned[0], pose):
                 self.past += self.retry_past
-                route = geometry.chain(self.planned, self.corner_side, self.exit_after + self.past)
-                if self.past_lead_in(self.planned[0], pose):
-                    route = route[1:]
+                route = geometry.chain(self.planned, self.corner_side,
+                                       self.exit_after + self.past, self.passing, pose,
+                                       self.past_lead_in(self.planned[0], pose))
                 self.drive(route, why=f'on through gate {len(self.cleared) + 1}')
                 return Status.RUNNING
         self.planned = []  # re-send next tick, or the route ended past every gate

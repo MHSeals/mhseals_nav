@@ -17,7 +17,7 @@ import sys
 from mhseals_nav.layers import config_path
 
 
-def finite(message):
+def finite(message, speckle=None):
     """Drop the no-return points (non-finite x) an organized VLP16 cloud pads every column with.
 
     Over open water ~99% of an organized scan is padding (11-01: 13 of 1390 decimated points
@@ -37,6 +37,8 @@ def finite(message):
     order = '>f4' if message.is_bigendian else '<f4'
     values = rows[:, x.offset:x.offset + 4].copy().view(order)[:, 0]
     keep = np.isfinite(values)
+    if speckle:
+        keep &= ~near_speckle(rows, message.fields, order[0], speckle)
     if keep.all():
         return message
     data = rows[keep].tobytes()
@@ -46,11 +48,31 @@ def finite(message):
         is_dense=True)
 
 
-def decimate(message, max_bytes):
+def near_speckle(rows, fields, endian, speckle):
+    """Mask the weak returns closer than speckle['near_m'] (planar, sensor frame).
+
+    11-28 lake, sunset: 97% of the returns within 4 m above the waterline had intensity
+    <= 2 and 93% had under 2 neighbours within 0.3 m (insects, spray), ~20 per second, each
+    a lethal STVL voxel for 3 s beside the hull; real objects past 6 m had 1% at <= 2.
+    """
+    import numpy as np
+    by = {f.name: f for f in fields}
+    if not {'x', 'y', 'intensity'} <= set(by) or any(
+            by[k].datatype != 7 for k in ('x', 'y', 'intensity')):
+        return np.zeros(len(rows), dtype=bool)
+
+    def column(name):
+        off = by[name].offset
+        return rows[:, off:off + 4].copy().view(endian + 'f4')[:, 0]
+    rng = np.hypot(column('x'), column('y'))
+    return (rng < speckle['near_m']) & (column('intensity') < speckle['min_intensity'])
+
+
+def decimate(message, max_bytes, speckle=None):
     # A VLP16 cloud is ~642 KiB, which the default UDP transport cannot carry
     # reliably. Keep whole points at an even stride so the fields, frame and
     # PointCloud2 contract stay unchanged for costmaps and RViz.
-    message = finite(message)
+    message = finite(message, speckle)
     if not max_bytes or len(message.data) <= max_bytes or message.point_step <= 0:
         return message
     step = message.point_step
@@ -144,7 +166,7 @@ def _qos(reliable=True):
                       durability=DurabilityPolicy.VOLATILE)
 
 
-def receive(pipe, topic, max_bytes, profile):
+def receive(pipe, topic, max_bytes, profile, speckle=None):
     os.environ.pop("FASTDDS_BUILTIN_TRANSPORTS", None)
     os.environ["FASTRTPS_DEFAULT_PROFILES_FILE"] = os.environ["FASTDDS_DEFAULT_PROFILES_FILE"] = profile
     import rclpy
@@ -155,7 +177,7 @@ def receive(pipe, topic, max_bytes, profile):
     node = rclpy.create_node("lidar_relay_receive")
     node.create_subscription(
         PointCloud2, topic,
-        lambda message: pipe.send_bytes(serialize_message(decimate(message, max_bytes))), _qos(False))
+        lambda message: pipe.send_bytes(serialize_message(decimate(message, max_bytes, speckle))), _qos(False))
     node.get_logger().info(f"receiving {topic} on the large-data transport")
     rclpy.spin(node)
 
@@ -242,13 +264,15 @@ def main():
                         help="cloud payload cap for the default transport")
     args, _ = parser.parse_known_args()
     profile = str(config_path("fastdds_large_data.xml"))
+    import yaml
+    speckle = (yaml.safe_load(config_path("lidar.yaml").read_text()) or {}).get("relay", {}).get("speckle")
 
     # Spawned children start without this process's DDS state, so each one
     # applies its own transport before rclpy creates a participant.
     context = multiprocessing.get_context("spawn")
     reader, writer = context.Pipe(duplex=False)
     children = [
-        context.Process(target=receive, args=(writer, args.topic, args.max_bytes, profile), daemon=True),
+        context.Process(target=receive, args=(writer, args.topic, args.max_bytes, profile, speckle), daemon=True),
         context.Process(target=publish, args=(reader, args.topic), daemon=True),
     ]
     for child in children:

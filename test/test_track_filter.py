@@ -409,6 +409,7 @@ def test_a_10cm_odom_step_does_not_track_a_static_buoy_twice(layer):
     cfg['candidate']['min_range_m'] = 0.0      # the bench buoy sat 1.2 m off the camera
     if layer == 'merge':
         cfg['meas']['pose_sigma_m'] = 0.0
+        cfg['meas']['depth_k'] = 0.01          # the 10-31 term: a wider one keeps the step in gate
     else:
         cfg['merge']['groups'] = []
     f = TrackFilter(cfg)

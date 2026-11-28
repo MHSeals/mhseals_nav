@@ -218,7 +218,10 @@ class World:
 
     def use(self, root):
         self.tree = py_trees.trees.BehaviourTree(root)
+        # The routes here are the trees' own: one lead-in and the exit per gate. How a
+        # gate is passed (runner.yaml gate_pass) has its own test.
         self.tree.setup(navigator=self, preempt=self.preempt,
+                        runner=dict(load_config('runner'), gate_pass=None),
                         report=lambda event, **details: self.events.append((event, details)))
 
     def hold(self):
@@ -908,6 +911,12 @@ def test_a_replanned_gate_route_never_turns_back_to_a_passed_lead_in():
     world.state.update(pose=(6.5, 0.0, 0.0), objects=gate(7, 0, 3) + gate(13, 0, 3))
     world.run(ticks=1)
     assert world.goals[0].route[0][:2] == pytest.approx((7 + EXIT, 0))  # not back to 5.5
+    # Passed as runner.yaml has it (a centre pose too): still nothing behind the boat.
+    world = World('nav_channel', params('nav_channel'))
+    world.tree.setup(navigator=world, preempt=world.preempt, report=lambda e, **d: None)
+    world.state.update(pose=(6.5, 0.0, 0.0), objects=gate(7, 0, 3) + gate(13, 0, 3))
+    world.run(ticks=1)
+    assert all(p[0] >= 6.5 for p in world.goals[0].route)
 
 
 def test_conditions_gate_precise_tasks_and_catch_a_weak_thruster():
@@ -1399,3 +1408,26 @@ def test_circling_takes_only_a_trusted_buoy_and_a_setting_changes_it_for_one_run
     assert py_trees.blackboard.Blackboard.get('/yellow_circle_at') == (9.0, 2.0)
     precise = [n for n in tree.iterate() if getattr(n, 'precise', False)]
     assert not precise
+
+
+def test_offset_gates_are_each_met_lined_up_on_their_normal():
+    """The 2026 debris channel (crane seed 1): gates stepping 0.6-2.2 m sideways every 5 m.
+
+    Each gate gets a pre-gate before_m out on its normal and its centre, both facing
+    through it, so the last leg into every gate runs along its normal; only a first gate
+    the boat already faces on its normal goes without one.
+    """
+    passing = load_config('runner')['gate_pass']
+    gates = [(31.464, 1.01, -0.0355), (36.718, 0.418, -0.1892), (41.819, -0.973, -0.3429),
+             (46.647, -3.128, -0.4967), (51.089, -5.996, -0.6505)]
+    route = geometry.chain(gates, 1.0, EXIT, passing, start=(20.0, 6.0, 0.0))
+    for gate in gates:
+        at = route.index(gate)
+        pre, centre, out = route[at - 1], route[at], route[at + 1]
+        assert pre[:2] == pytest.approx(geometry.forward(gate, -passing['before_m'])[:2])
+        assert abs(geometry.wrap(geometry.heading(pre, centre) - gate[2])) < 1e-6
+        assert pre[2] == centre[2] == out[2] == gate[2]
+    straight = [(10.0, 0.0, 0.0), (15.0, 0.0, 0.0)]
+    met = geometry.chain(straight, 1.0, EXIT, passing, start=(5.0, 0.2, 0.1))
+    assert met[:2] == [(10.0, 0.0, 0.0), (10.0 + EXIT, 0.0, 0.0)]
+    assert met[2][:2] == pytest.approx((15.0 - passing['before_m'], 0.0))

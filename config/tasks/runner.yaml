@@ -35,3 +35,13 @@ unstick:
   back_m: 1.5             # m straight back (BackUp stops itself at an obstacle behind)
   speed: 0.1              # m/s, the velocity smoother's reverse limit
   seconds: 30.0           # s allowed for it
+# How every gate is passed (channel, debris, entry, speed, the way back: geometry.chain):
+# a pre-gate before_m out on the gate's normal facing through it, the gate's centre, then
+# the exit past it. A slow-turning boat reaching a gate stepped 1-1.5 m sideways came in
+# yawed 26-80 deg and clipped a buoy; lined up first, it passes straight. The pre-gate is
+# dropped when the boat (or the last exit) already comes at the gate lined up.
+gate_pass:
+  before_m: 2.5           # m before the gate's line, on its normal (about the turn radius)
+  centre: true            # also the gate's middle, facing through it
+  aligned_rad: 0.3        # rad of heading off the normal that counts as lined up
+  aligned_m: 0.5          # m off the normal that counts as lined up

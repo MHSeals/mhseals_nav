@@ -198,3 +198,19 @@ def test_installed_entry_point_survives_spawned_workers(tmp_path):
             relay.send_signal(signal.SIGTERM)
         output = relay.communicate(timeout=15)[0]
     assert 'bootstrapping phase' not in output, output
+
+
+def test_near_weak_returns_are_dropped_and_far_or_strong_ones_kept():
+    fields = [SimpleNamespace(name=n, offset=4 * i, datatype=7, count=1)
+              for i, n in enumerate(('x', 'y', 'z', 'intensity'))]
+    points = [(1.5, 0.5, 0.2, 1.0),     # near, weak: an insect or spray
+              (1.5, 0.5, 0.2, 40.0),    # near, strong: a buoy beside the hull
+              (8.0, 0.0, 0.1, 1.0),     # far, weak: a dark buoy at range
+              (math.nan, 0.0, 0.0, 0.0)]
+    data = b''.join(struct.pack('<4f', *p) for p in points)
+    cloud = Cloud(header=object(), height=1, width=4, point_step=16, row_step=64,
+                  fields=fields, is_bigendian=False, is_dense=False, data=data)
+    kept = decimate(cloud, 0, {'near_m': 4.0, 'min_intensity': 3.0})
+    rows = [struct.unpack_from('<4f', bytes(kept.data), 16 * i) for i in range(kept.width)]
+    assert [r[3] for r in rows] == [40.0, 1.0]
+    assert decimate(cloud, 0).width == 3     # without the key every return passes

@@ -6,12 +6,14 @@
       custom_onnx_input_size: 640
       # custom_onnx_file: config/epoch60.onnx in this package's share, set by perception.launch.py
       custom_class_count: 13
+      # confidence_threshold 30 on every class since 11-28 (20): at 20 the lake's low-score
+      # class flips became tracks; 45 dropped the real green ball (0.36 mean live at sunset).
 
       class_000:
         label: 'black_buoy'
         model_class_id: 0
         enabled: true
-        confidence_threshold: 20.0
+        confidence_threshold: 30.0
         is_grounded: true
         is_static: false
         tracking_timeout: -1.0
@@ -32,7 +34,7 @@
         label: 'black_cross'
         model_class_id: 1
         enabled: true
-        confidence_threshold: 20.0
+        confidence_threshold: 30.0
         is_grounded: true
         is_static: false
         tracking_timeout: -1.0
@@ -53,7 +55,7 @@
         label: 'black_target_boat'
         model_class_id: 2
         enabled: true
-        confidence_threshold: 20.0
+        confidence_threshold: 30.0
         is_grounded: true
         is_static: false
         tracking_timeout: -1.0
@@ -74,7 +76,7 @@
         label: 'black_triangle'
         model_class_id: 3
         enabled: true
-        confidence_threshold: 20.0
+        confidence_threshold: 30.0
         is_grounded: true
         is_static: false
         tracking_timeout: -1.0
@@ -95,7 +97,7 @@
         label: 'blue_buoy'
         model_class_id: 4
         enabled: true
-        confidence_threshold: 20.0
+        confidence_threshold: 30.0
         is_grounded: true
         is_static: false
         tracking_timeout: -1.0
@@ -116,7 +118,7 @@
         label: 'green_buoy'
         model_class_id: 5
         enabled: true
-        confidence_threshold: 20.0
+        confidence_threshold: 30.0
         is_grounded: true
         is_static: false
         tracking_timeout: -1.0
@@ -137,7 +139,7 @@
         label: 'green_light_buoy'
         model_class_id: 6
         enabled: true
-        confidence_threshold: 20.0
+        confidence_threshold: 30.0
         is_grounded: true
         is_static: false
         tracking_timeout: -1.0
@@ -158,7 +160,7 @@
         label: 'green_pole_buoy'
         model_class_id: 7
         enabled: true
-        confidence_threshold: 20.0
+        confidence_threshold: 30.0
         is_grounded: true
         is_static: false
         tracking_timeout: -1.0
@@ -179,7 +181,7 @@
         label: 'red_buoy'
         model_class_id: 8
         enabled: true
-        confidence_threshold: 20.0
+        confidence_threshold: 30.0
         is_grounded: true
         is_static: false
         tracking_timeout: -1.0
@@ -200,7 +202,7 @@
         label: 'red_light_buoy'
         model_class_id: 9
         enabled: true
-        confidence_threshold: 20.0
+        confidence_threshold: 30.0
         is_grounded: true
         is_static: false
         tracking_timeout: -1.0
@@ -221,7 +223,7 @@
         label: 'red_pole_buoy'
         model_class_id: 10
         enabled: true
-        confidence_threshold: 20.0
+        confidence_threshold: 30.0
         is_grounded: true
         is_static: false
         tracking_timeout: -1.0
@@ -242,7 +244,7 @@
         label: 'yellow_buoy'
         model_class_id: 11
         enabled: true
-        confidence_threshold: 20.0
+        confidence_threshold: 30.0
         is_grounded: true
         is_static: false
         tracking_timeout: -1.0
@@ -263,7 +265,7 @@
         label: 'yellow_target_boat'
         model_class_id: 12
         enabled: true
-        confidence_threshold: 20.0
+        confidence_threshold: 30.0
         is_grounded: true
         is_static: false
         tracking_timeout: -1.0

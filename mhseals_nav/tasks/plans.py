@@ -284,7 +284,9 @@ class PlanGatePass(Leaf):
         gates = self.board.get(self.source)
         if not gates:
             return Status.FAILURE
-        route = geometry.through(gates[-1], self.before, after=self.after)
+        passing = self.passing or {}
+        route = geometry.through(gates[-1], passing.get('before_m', self.before),
+                                 after=self.after, centre=passing.get('centre', False))
         if self.back:
             route = geometry.reverse(route)
         self.board.set(self.key, route, overwrite=True)
@@ -309,8 +311,8 @@ class PlanChainBack(Leaf):
             self.feedback_message = f'no {self.source} gates to go back through'
             return Status.FAILURE
         back = [(x, y, geometry.wrap(yaw + math.pi)) for x, y, yaw in reversed(gates)]
-        self.board.set(self.key, geometry.chain(back, self.corner_side, self.after),
-                       overwrite=True)
+        self.board.set(self.key, geometry.chain(back, self.corner_side, self.after,
+                                                self.passing), overwrite=True)
         return Status.SUCCESS
 
 

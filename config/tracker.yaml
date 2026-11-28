@@ -24,7 +24,10 @@
     # 3 cm wide, pole buoys and a blue buoy, scores up to 0.9), each confirmed within 0.2 s
     # and the course map saved them; a real buoy is seen from afar first, so its track
     # already exists when the boat passes it.
-    candidate: {hits: 3, time: 0.5, timeout: 1.0, exclusion_chi2: 30.0, min_range_m: 2.0}
+    # hits/time 5 in 1.0 s, not 3 in 0.5: on the lake 11-28 low-score class flips (blue,
+    # yellow, black near the 4 real buoys) confirmed within 0.1 s at 28 Hz, while the real
+    # green ball was detected ~5/s (8 s live sample), so 10 in 1.0 s could miss it.
+    candidate: {hits: 5, time: 1.0, timeout: 1.0, exclusion_chi2: 30.0, min_range_m: 2.0}
     # merge: a confirmed same-class pair closer than radius_m, never updated in the same
     # frame within co_seen_s, is one object tracked twice and keeps the older id. Duplicates
     # of a static buoy (2026-10-31) sat 0.01-0.56 m apart, median 0.06-0.22. Gate buoys are
@@ -38,7 +41,10 @@
       # Radial (depth) sigma depth_k * range^2, on top of the backend's covariance: ZED 2i
       # (B 0.12 m, f ~525 px at HD720) with about 0.6 px disparity error in NEURAL_LIGHT on
       # water: 0.25 m at 5 m, 1 m at 10 m, 4 m at 20 m. Fitted to 2026-10-25 replays.
-      depth_k: 0.01
+      # 0.02 since 11-28 (0.01): on the lake the ZED read 5.1-8.1 m where the lidar had 8.4-8.9 m
+      # on the same bearing; 0.01 (0.5 m at 7 m) put re-sightings outside the gate as new tracks.
+      # 0.03 (3 m at 10 m) kept a young track's speed bound over static_bound_max_mps for good.
+      depth_k: 0.02
       # false when the input is lidar_fusion's _fused stream, whose covariance carries it.
       depth_term: true
       # Localization jitter of the tracking frame, added to every measurement: without GPS
@@ -89,8 +95,10 @@
     # max_step_s: one update adds at most this much evidence time (gaps do not count).
     motion: {k_sigma: 3.0, floor_mps: 0.25, release_frac: 0.5, n_unknown_min: 5,
              static_bound_max_mps: 1.2, max_step_s: 0.2}
-    tau: {static: 300.0, moving: 2.0, unknown: 5.0}
-    timeout: {static: 900.0, moving: 3.0, unknown: 10.0}
+    # static 30 / 60 s since 11-28 (300 / 900): a false static track stayed lethal in the
+    # perception costmap for 15 min; the lidar layer still marks real buoys out of view.
+    tau: {static: 30.0, moving: 2.0, unknown: 5.0}
+    timeout: {static: 60.0, moving: 3.0, unknown: 10.0}
     miss_in_fov_s: 5.0
     # fov (miss_in_fov_s): config/camera.yaml backend.fov, read by the node.
     # Disc radius per class: config/classes.yaml (the one class list).
@@ -124,7 +132,8 @@
       # Under use_sim_time each run writes its own <sim_dir>/<UTC start>_<pid>.json and so
       # never loads priors: concurrent or successive sims never share a course map.
       sim_dir: sim
-      load: true
+      # false since 11-28: the saved map held that day's ghosts and a rotated map datum.
+      load: false
       save_period_s: 10.0
       save_min_hits: 20
       save_groups: [buoy]        # class groups saved; boats and unknowns never are

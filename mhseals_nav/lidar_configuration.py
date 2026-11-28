@@ -18,7 +18,7 @@ from . import boat_network, layers
 from .layers import load_strict
 
 log = logging.getLogger(__name__)
-SECTIONS = {'tune', 'driver', 'costmap', 'fusion'}      # config/lidar.yaml
+SECTIONS = {'tune', 'driver', 'costmap', 'fusion', 'relay'}      # config/lidar.yaml
 VESSEL = ('lidar.model', 'lidar.rpm')                   # the profile's alone
 
 KEYS = ('lidar.model', 'lidar.frame', 'lidar.rpm', 'lidar.calibration',

@@ -96,29 +96,48 @@ def gate_exit(margin, hull=None):
     return rectangle(hull)['half_length'] + margin
 
 
-def through(gate, before=1.5, *, after):
-    """Two poses that carry the whole hull across a gate's line, not just to it.
+def through(gate, before=1.5, *, after, centre=False):
+    """Poses that carry the whole hull across a gate's line, not just to it.
 
-    The exit lies ``after`` m past the line (``gate_exit``).
+    A pre-gate ``before`` m out on the gate's normal, facing through it; with ``centre``
+    the gate's middle too, so the boat is lined up as it passes the markers; the exit
+    ``after`` m past the line (``gate_exit``).
     """
     x, y, yaw = gate
     c, s = math.cos(yaw), math.sin(yaw)
-    return [(x - before * c, y - before * s, yaw), (x + after * c, y + after * s, yaw)]
+    return [(x - before * c, y - before * s, yaw), *([(x, y, yaw)] if centre else []),
+            (x + after * c, y + after * s, yaw)]
 
 
-def chain(gates, corner_side, after):
+def aligned(gate, pose, rad, lateral):
+    """Tell whether ``pose`` already comes at ``gate`` lined up: before its line, within
+    ``lateral`` m of its normal and facing within ``rad`` of it (no pre-gate needed)."""
+    x, y, yaw = gate
+    dx, dy = pose[0] - x, pose[1] - y
+    return (dx * math.cos(yaw) + dy * math.sin(yaw) < 0
+            and abs(-dx * math.sin(yaw) + dy * math.cos(yaw)) <= lateral
+            and abs(wrap(pose[2] - yaw)) <= rad)
+
+
+def chain(gates, corner_side, after, passing=None, start=None, skip_first=False):
     """One route through ``gates`` in order, with a mid-point where the route turns.
 
     When the next gate's lead-in lies more than ``corner_side`` m to the side of the
     last gate's line, the path turns between them; a pose half way between the two,
     facing along that leg, keeps the controller from cutting the corner over a buoy.
-    Each exit lies ``after`` m past its gate (see ``through``).
+    Each exit lies ``after`` m past its gate (see ``through``). ``passing`` (runner.yaml
+    gate_pass: before_m, centre, aligned_rad, aligned_m) sets each gate's pre-gate and
+    centre, and drops the first gate's pre-gate when the boat (``start``) already comes at
+    it lined up; ``skip_first`` drops it anyway. Every later gate keeps its pre-gate: the
+    boat leaves an exit turning, not lined up on the next gate.
     """
+    passing = passing or {}
+    before, centre = passing.get('before_m', 1.5), passing.get('centre', False)
     route = []
-    for gate in gates:
-        lead_in, out = through(gate, after=after)
+    for index, gate in enumerate(gates):
+        lead_in, *rest = through(gate, before, after=after, centre=centre)
+        last = route[-1] if route else start
         if route:
-            last = route[-1]
             yaw = last[2]
             side = -(lead_in[0] - last[0]) * math.sin(yaw) + (lead_in[1] - last[1]) * math.cos(yaw)
             if abs(side) > corner_side:
@@ -126,7 +145,10 @@ def chain(gates, corner_side, after):
                 # The exit already faces the leg, so the turn begins at the gate.
                 route[-1] = (last[0], last[1], leg)
                 route.append(((last[0] + lead_in[0]) / 2, (last[1] + lead_in[1]) / 2, leg))
-        route += [lead_in, out]
+        skip = index == 0 and (skip_first or (
+            start is not None and 'aligned_rad' in passing
+            and aligned(gate, start, passing['aligned_rad'], passing['aligned_m'])))
+        route += rest if skip else [lead_in, *rest]
     return route
 
 
