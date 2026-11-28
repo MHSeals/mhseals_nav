@@ -31,7 +31,7 @@ from mavros_msgs.msg import GPSRAW
 from mhseals_nav import robot_geometry
 from mhseals_nav.msg import TrackArray
 from mhseals_nav.startup_projection import PRECISE_TREE
-from mhseals_nav.tasks import load_config, tracks
+from mhseals_nav.tasks import geometry, load_config, tracks
 from mhseals_nav.tasks.conditions import speed as conditions_speed
 from mhseals_nav.tasks.host import MissionHost
 from mhseals_nav.tasks.mux import mux_state, mux_suspends
@@ -108,8 +108,11 @@ class Navigator:
 
     def __init__(self, node, frame='map', hold_topic='/cmd_vel_nav', backup_wait_s=0.0,
                  speed_limit_topic='/speed_limit', controller='controller_server',
-                 vx_max_param='FollowPath.vx_max'):
+                 vx_max_param='FollowPath.vx_max', reach=None, pose=None):
         self.node, self.frame, self.report, self.last = node, frame, None, None
+        # runner.yaml reach and the boat's map pose (a callable, None until TF has it):
+        # every planned route is made reachable here, the one way out to Nav2.
+        self.reach, self.where = reach, pose
         self.backup_wait_s, self.backup_since = backup_wait_s, None
         self.goals, self.closed = [], False
         self.zero = node.create_publisher(Twist, hold_topic, 1)
@@ -231,6 +234,10 @@ class Navigator:
         """
         if self.closed or (reverse is not None and not self.backup.server_is_ready()):
             return None
+        if self.reach and reverse is None and not precise and self.where is not None:
+            # No turn in place, no end faced off the way in (geometry.reachable). A
+            # precise end (the berth) is lined up by its task; BackUp reverses straight.
+            route = geometry.reachable(route, self.where(), **self.reach)
         if route and not quiet:
             x, y, yaw = route[-1]
             self.last = {'x': round(x, 2), 'y': round(y, 2), 'yaw': round(yaw, 2), 'why': why}
@@ -279,7 +286,8 @@ class TaskRunner(Node):
         self.status = self.create_publisher(String, '/task/status', latched)
         self.hypotheses = self.create_publisher(String, '/task/hypotheses', latched)
         navigator = Navigator(self, self.frame, params.get('hold_topic', '/cmd_vel_nav'),
-                              float(self.config['backup_wait_s']))
+                              float(self.config['backup_wait_s']),
+                              reach=self.config.get('reach'), pose=self.pose)
         self.host = MissionHost(
             task, params, navigator, self._publish_event, lambda: self.now(),
             status_sink=lambda status: self.status.publish(

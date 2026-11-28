@@ -7,3 +7,11 @@ refusal_s: 1.0           # s; a goal aborted this soon after it was sent was ref
 stale_success_m: 1.0      # m; succeeded within refusal_s yet this far from the end: the preempted goal's result, resent
 mux_state_topic: /command_mux/state  # latched; its input says who has the boat (tasks/mux.py)
 mux_state_max_age: 2.5    # s; the mux republishes >= 1 Hz, older ends the task
+# Every route a task drives is made reachable for a boat that turns slowly
+# (tasks/geometry.py reachable): never a turn in place, never an end faced off the way in.
+# Its turn radius is vx/wz = 0.29/0.137 = 2.1 m (the measured nav2_limits).
+reach:
+  final_turn_max: 0.5     # rad an end may face off the way in; more gets a lead-in (below
+                          # the lake goal checker's 0.8, so the controller finishes the rest)
+  turn_step: 3.0          # m out along the new heading a look or turn in place becomes
+  lead_in: 3.0            # m before an end, on its heading, where the boat lines up

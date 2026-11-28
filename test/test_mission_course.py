@@ -17,6 +17,7 @@ import sys
 
 from mhseals_nav.layers import load_strict
 from mhseals_nav.startup_projection import effective_limits
+from mhseals_nav.tasks import geometry
 from mhseals_nav.tasks.params import config_path, load_params
 from mhseals_nav.tasks.tracks import Track
 import pytest
@@ -893,3 +894,87 @@ def test_the_corner_safe_reserve_skips_what_may_not_fit_the_timeslot(course, spe
     assert outcome == 'SUCCESS'
     assert completed == ['nav_channel', 'follow_path', *done, 'return_home']
     assert elapsed < home
+
+
+class Slow(Course):
+    """The boat as Nav2's lake preset drives it at a slow boat's limits.
+
+    While it follows a route it turns at most ``wz`` toward the way and moves on at
+    ``speed`` times how well it faces it (the rotation shim turns it first). At the end
+    there is no goal-heading spin: within ``xy`` of it but off by more than ``yaw``, it
+    only creeps round at ``creep`` rad/s. Nav2's progress checker aborts a goal that has
+    moved less than ``progress`` (m, s). ``reach`` (runner.yaml) makes every route
+    reachable on the way out, as interface.Navigator does.
+    """
+
+    def __init__(self, params, reach=None, wz=0.137, xy=0.75, yaw=0.8, creep=0.022,
+                 progress=(0.3, 40.0), **kwargs):
+        super().__init__(params, **kwargs)
+        self.reach, self.wz, self.tolerance, self.creep = reach, wz, (xy, yaw), creep
+        self.progress = progress
+
+    def send(self, route, precise=False, quiet=False, why='', reverse=None):
+        if self.reach and not precise and reverse is None:
+            route = geometry.reachable(route, self.pose, **self.reach)
+        goal = super().send(route, precise, quiet, why, reverse)
+        goal.check, goal.sent, goal.stalled = (self.pose, self.now), self.now, False
+        return goal
+
+    def drive(self):
+        goal = self.goal
+        if goal is None or goal.done:
+            return
+        x, y, yaw = self.pose
+        while len(goal.route) > 1 and math.dist(goal.route[0][:2], (x, y)) < 1.0:
+            goal.route.pop(0)
+        tx, ty, tyaw = goal.route[0]
+        gap, (xy, tolerance) = math.dist((tx, ty), (x, y)), self.tolerance
+        if len(goal.route) == 1 and gap <= xy:
+            off = geometry.wrap(tyaw - yaw)
+            if abs(off) <= tolerance:
+                goal.done, goal.status, goal.ended = True, 'SUCCEEDED', (self.now, self.pose)
+                return
+            yaw += max(-self.creep * self.dt, min(self.creep * self.dt, off))
+        else:
+            way = math.atan2(ty - y, tx - x)
+            off = geometry.wrap(way - yaw)
+            yaw += max(-self.wz * self.dt, min(self.wz * self.dt, off))
+            cap = min(self.speed, self.cap) if self.cap else self.speed
+            step = min(gap, cap * max(0.0, math.cos(off)) * self.dt)
+            x, y = x + step * math.cos(way), y + step * math.sin(way)
+            self.path += step
+        self.pose = (x, y, geometry.wrap(yaw))
+        (cx, cy, _), since = goal.check
+        if math.dist((cx, cy), self.pose[:2]) >= self.progress[0]:
+            goal.check = (self.pose, self.now)
+        elif self.now - since > self.progress[1]:  # Nav2: Failed to make progress
+            goal.done, goal.status, goal.stalled = True, 'ABORTED', True
+            goal.ended = (self.now, self.pose)
+
+
+REACH = load_params('runner')['reach']
+
+
+@pytest.mark.parametrize('reach', [REACH, None], ids=['reachable', 'as-planned'])
+def test_a_boat_that_cannot_turn_in_place_looks_and_clears_the_channel(reach):
+    """At 0.29 m/s and 0.137 rad/s, the start look and the channel with no turn in place.
+
+    The start look asks for a quarter turn on the spot: as planned, the slow boat only
+    creeps round to the goal checker's edge, half the look, in half a minute. Made
+    reachable, it turns while it moves on, looks the whole way round in less, and no
+    goal stalls; the channel is cleared within its time limit.
+    """
+    params = dict(mission('mission_2026.yaml'), tasks=['nav_channel'])
+    world = Slow(params, reach=reach, course=SEED_2026, speed=0.286)
+    outcome, elapsed = world.run(600.0)
+    look = next(g for g in world.goals if g.why == 'look around the start')
+    took, (_, _, facing) = look.ended[0] - look.sent, look.ended[1]
+    want = math.radians(params['start_look_deg'])
+    if reach is None:
+        assert facing < want - 0.6 and took > 30.0
+        return
+    decisions = [d['reason'] for e, d in world.events if e == 'decision']
+    assert outcome == 'SUCCESS' and not any(g.stalled for g in world.goals), decisions[-6:]
+    assert abs(geometry.wrap(facing - want)) <= REACH['final_turn_max'] and took < 30.0
+    assert [d['gate'] for e, d in world.events if e == 'gate_cleared'] == [1, 2]
+    assert elapsed < params['nav_channel']['time_limit']

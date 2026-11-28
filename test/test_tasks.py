@@ -78,6 +78,35 @@ def test_a_gate_exit_lies_half_the_hull_and_the_margin_past_the_line(tmp_path):
         assert 'gate_exit' not in load_config(name) and load_config(name)['gate_margin'] > 0
 
 
+def test_a_reachable_route_never_turns_in_place_nor_ends_off_its_way_in():
+    """Any route, from any pose: a boat that cannot spin on the spot can drive what goes out.
+
+    A turn on the spot becomes a point ahead on the new heading; an end faced off the way
+    in gets a lead-in on its heading. The end's heading and the rest of the route stay.
+    """
+    import random
+    reach = load_config('runner')['reach']
+    turn, step = reach['final_turn_max'], reach['turn_step']
+    rng = random.Random(7)
+    for _ in range(2000):
+        pose = (rng.uniform(-5, 5), rng.uniform(-5, 5), rng.uniform(-math.pi, math.pi))
+        route = [(rng.uniform(-8, 8), rng.uniform(-8, 8), rng.uniform(-math.pi, math.pi))
+                 for _ in range(rng.randint(1, 3))]
+        if rng.random() < 0.3:  # a look: the boat's own spot, a new heading
+            route = [(*pose[:2], rng.uniform(-math.pi, math.pi))]
+        out = geometry.reachable(route, pose, **reach)
+        end = out[-1]
+        assert end[2] == route[-1][2] and out[:len(route) - 1] == route[:-1]
+        if len(route) == 1 and math.dist(pose[:2], route[0][:2]) < step:
+            assert out == route or (len(out) == 1 and math.dist(pose[:2], end[:2])
+                                    == pytest.approx(step))
+            if out == route:
+                assert abs(geometry.wrap(end[2] - pose[2])) <= turn
+            continue
+        before = out[-2] if len(out) > 1 else pose
+        assert abs(geometry.wrap(end[2] - geometry.heading(before, end))) <= turn + 1e-9
+
+
 def test_crossed_means_past_the_line_near_the_middle():
     gate = (10, 0, 0)
     assert geometry.crossed(gate, (11, 0.5, 0)) and not geometry.crossed(gate, (10.2, 0, 0))

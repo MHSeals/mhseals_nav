@@ -108,6 +108,7 @@ def reporting_navigator(events):
         done=lambda: False, result=lambda: None, add_done_callback=lambda f: None))
     navigator.to_pose = navigator.through = client
     navigator.goals, navigator.closed = [], False
+    navigator.reach = navigator.where = None  # routes go out as planned
     return navigator
 
 

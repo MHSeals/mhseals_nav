@@ -284,6 +284,33 @@ def crossed(gate, pose, previous=None, beyond=0.6, half_width=2.5):
     return abs(at) <= half_width
 
 
+def reachable(route, pose, final_turn_max, turn_step, lead_in):
+    """Return ``route`` as a boat that cannot turn on the spot drives it: never a turn in place.
+
+    A slow-turning boat (this one: 0.14 rad/s, 0.05 rad/s^2) creeps on a turn in place
+    until Nav2's progress checker gives up, and arrives off heading at any end whose
+    yaw differs from the way it comes in. So:
+    - an end within ``turn_step`` m of the boat that asks for a new heading (a look, a
+      turn) becomes a point ``turn_step`` m out along that heading: it turns while moving;
+    - an end that faces more than ``final_turn_max`` rad off the way the route comes in
+      gets a lead-in ``lead_in`` m before it on its heading, so the boat arrives lined up.
+    The rest of the route, and every end it can already reach, stays as it is.
+    """
+    if not route or pose is None:
+        return route
+    route = [tuple(p) for p in route]
+    x, y, yaw = route[-1]
+    c, s = math.cos(yaw), math.sin(yaw)
+    if len(route) == 1 and math.dist(pose[:2], (x, y)) < turn_step:
+        if abs(wrap(yaw - pose[2])) <= final_turn_max:
+            return route
+        return [(pose[0] + turn_step * c, pose[1] + turn_step * s, yaw)]
+    before = route[-2] if len(route) > 1 else pose
+    if abs(wrap(yaw - heading(before, (x, y)))) > final_turn_max:
+        route.insert(len(route) - 1, (x - lead_in * c, y - lead_in * s, yaw))
+    return route
+
+
 def look_around(pose, angle=1.05):
     """Return a forward camera's sweep: turn in place to one side, then to the other.
 
