@@ -1413,21 +1413,51 @@ def test_circling_takes_only_a_trusted_buoy_and_a_setting_changes_it_for_one_run
 def test_offset_gates_are_each_met_lined_up_on_their_normal():
     """The 2026 debris channel (crane seed 1): gates stepping 0.6-2.2 m sideways every 5 m.
 
-    Each gate gets a pre-gate before_m out on its normal and its centre, both facing
-    through it, so the last leg into every gate runs along its normal; only a first gate
-    the boat already faces on its normal goes without one.
+    Each gate gets a pre-gate on its normal (before_m, or back_frac of the way back to the
+    last exit) and its centre, both facing through it, so the last leg into every gate
+    runs along its normal; only a first gate the boat already faces goes without one.
     """
     passing = load_config('runner')['gate_pass']
     gates = [(31.464, 1.01, -0.0355), (36.718, 0.418, -0.1892), (41.819, -0.973, -0.3429),
              (46.647, -3.128, -0.4967), (51.089, -5.996, -0.6505)]
     route = geometry.chain(gates, 1.0, EXIT, passing, start=(20.0, 6.0, 0.0))
-    for gate in gates:
+    for index, gate in enumerate(gates):
         at = route.index(gate)
         pre, centre, out = route[at - 1], route[at], route[at + 1]
-        assert pre[:2] == pytest.approx(geometry.forward(gate, -passing['before_m'])[:2])
+        reach = passing['before_m'] if not index else min(passing['before_m'], passing[
+            'back_frac'] * math.dist(geometry.forward(gates[index - 1], EXIT)[:2], gate[:2]))
+        assert pre[:2] == pytest.approx(geometry.forward(gate, -reach)[:2])
         assert abs(geometry.wrap(geometry.heading(pre, centre) - gate[2])) < 1e-6
         assert pre[2] == centre[2] == out[2] == gate[2]
     straight = [(10.0, 0.0, 0.0), (15.0, 0.0, 0.0)]
     met = geometry.chain(straight, 1.0, EXIT, passing, start=(5.0, 0.2, 0.1))
     assert met[:2] == [(10.0, 0.0, 0.0), (10.0 + EXIT, 0.0, 0.0)]
-    assert met[2][:2] == pytest.approx((15.0 - passing['before_m'], 0.0))
+    reach = min(passing['before_m'], passing['back_frac'] * (5.0 - EXIT))
+    assert met[2][:2] == pytest.approx((15.0 - reach, 0.0))
+
+
+def test_a_tight_chicane_keeps_its_pre_gates_clear_of_the_last_gates_buoys():
+    """crane seed 3's debris chicane: gates 5 m apart, each stepping aside.
+
+    A later gate's pre-gate comes no farther back than back_frac of the way to the last
+    exit, and none lies within clear_m of a buoy (one that would is dropped, the centre and
+    exit carrying the alignment); every route pose stays clear of the buoys.
+    """
+    passing = load_config('runner')['gate_pass']
+    gates = [(33.83, -0.91, 0.07), (39.02, -0.3, 0.164), (44.14, 0.79, 0.257),
+             (49.12, 2.35, 0.35)]
+    buoys = [(33.76, 0.21), (33.91, -2.04), (38.84, 0.81), (39.21, -1.42),
+             (43.85, 1.88), (44.42, -0.3), (48.74, 3.41), (49.51, 1.29)]
+    route = geometry.chain(gates, 1.0, EXIT, passing, start=(25.0, -0.9, 0.0),
+                           obstacles=buoys)
+    for index, gate in enumerate(gates):
+        at = route.index(gate)
+        assert route[at + 1][:2] == pytest.approx(geometry.forward(gate, EXIT)[:2])
+        if index:
+            before = route[at - 1]
+            last_exit = geometry.forward(gates[index - 1], EXIT)
+            assert math.dist(before[:2], gate[:2]) <= passing['back_frac'] * math.dist(
+                last_exit[:2], gate[:2]) + 1e-6 or before[:2] == pytest.approx(last_exit[:2])
+    pres = [p for p in route if p not in gates and all(
+        p[:2] != pytest.approx(geometry.forward(g, EXIT)[:2]) for g in gates)]
+    assert all(math.dist(p[:2], b) >= passing['clear_m'] for p in pres for b in buoys)

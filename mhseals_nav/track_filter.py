@@ -13,11 +13,13 @@ import math
 import numpy as np
 
 from mhseals_nav.layers import deep_merge
+from mhseals_nav.lidar_support import LidarSupport
 from mhseals_nav.yaml_params import camera_fov
 
 MOTION_UNKNOWN, MOTION_STATIC, MOTION_MOVING = 0, 1, 2
 MOTION_NAMES = ('unknown', 'static', 'moving')
 SOURCE_LIVE, SOURCE_PRIOR = 0, 1
+LIDAR_OFF, LIDAR_SUPPORTED, LIDAR_UNCOVERED = 0, 1, 2
 VELOCITY_NONE, VELOCITY_RELATIVE, VELOCITY_WORLD = 0, 1, 2
 
 
@@ -50,6 +52,9 @@ class TrackState:
     seen_xy: np.ndarray = None     # position and covariance after the last measurement
     seen_P: np.ndarray = None
     co_seen: dict = field(default_factory=dict)   # other id -> last frame both were updated
+    lidar_checks: int = 0          # candidate hits the lidar covered, and those it supported
+    lidar_hits: int = 0
+    lidar: int = 0                 # LIDAR_* at confirmation
 
     def __post_init__(self):
         if self.seen_xy is None:
@@ -110,6 +115,9 @@ class TrackFilter:
         self.yaw_rate_from = {'central': 0, 'backward': 0, 'none': 0}
         self.merged = 0
         self._groups = {}
+        support = self.cfg.get('lidar_support') or {}
+        self.support = LidarSupport(support) if support.get('enabled') else None
+        self.lidar_counts = {'supported': 0, 'uncovered': 0, 'held': 0}
 
     @property
     def tracks(self):
@@ -411,7 +419,8 @@ class TrackFilter:
         if not track.confirmed:
             cand = self.cfg['candidate']
             track.hit_times = [h for h in track.hit_times if t - h <= cand['time']] + [t]
-            if len(track.hit_times) >= cand['hits']:
+            self._lidar_check(track, z, t)
+            if len(track.hit_times) >= cand['hits'] and self._lidar_allows(track):
                 track.confirmed = True
                 track.hit_times = []
             return
@@ -489,8 +498,36 @@ class TrackFilter:
             size=np.array([ob.size.x, ob.size.y, ob.size.z]), backend=backend,
             backend_id=ob.backend_id, hits=1, hit_times=[t])
         self.next_id += 1
-        track.confirmed = self.cfg['candidate']['hits'] <= 1
+        self._lidar_check(track, z, t)
+        track.confirmed = self.cfg['candidate']['hits'] <= 1 and self._lidar_allows(track)
         self.all.append(track)
+
+    def _lidar_check(self, track, z, t):
+        if self.support is None:
+            return
+        radius = self.cfg.get('radius', {})
+        covered, _, supported = self.support.check(
+            t, track.class_id, z[:2], radius.get(track.class_id, radius.get('default', 0.0)))
+        track.lidar_checks += covered
+        track.lidar_hits += supported
+
+    def _lidar_allows(self, track):
+        """Whether a candidate with enough camera hits may confirm; flags how it did."""
+        if self.support is None:
+            return True
+        if not track.lidar_checks:          # the lidar never covered it: as before, flagged
+            track.lidar = LIDAR_UNCOVERED
+            self.lidar_counts['uncovered'] += 1
+            return True
+        if track.lidar_checks < self.support.cfg['min_checks']:
+            self.lidar_counts['held'] += 1
+            return False
+        if track.lidar_hits >= self.support.cfg['min_fraction'] * track.lidar_checks:
+            track.lidar = LIDAR_SUPPORTED
+            self.lidar_counts['supported'] += 1
+            return True
+        self.lidar_counts['held'] += 1
+        return False
 
     def add_prior(self, class_id, xy, sigma_m, now):
         """Add a course-map entry as a SOURCE_PRIOR STATIC track (§5.6)."""

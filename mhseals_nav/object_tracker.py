@@ -20,6 +20,7 @@ from rclpy.qos import QoSDurabilityPolicy, QoSProfile, QoSReliabilityPolicy
 from rclpy.time import Time
 from diagnostic_msgs.msg import DiagnosticArray
 from nav_msgs.msg import OccupancyGrid, Odometry
+from sensor_msgs.msg import PointCloud2
 from tf2_ros import Buffer, TransformException, TransformListener
 from visualization_msgs.msg import MarkerArray
 
@@ -69,6 +70,9 @@ class ObjectTracker(Node):
 
         self.create_subscription(ObservationArray, cfg['observations_topic'],
                                  self.on_observations, OBSERVATIONS)
+        if self.filter.support is not None:
+            self.create_subscription(PointCloud2, cfg['lidar_support']['topic'],
+                                     self.on_cloud, OBSERVATIONS)
         self.tracks_pub = self.create_publisher(TrackArray, '/perception/tracks', RELIABLE)
         self.track_markers_pub = self.create_publisher(MarkerArray, '/tracked_objects', RELIABLE)
         self.obs_markers_pub = self.create_publisher(
@@ -130,6 +134,25 @@ class ObjectTracker(Node):
             return None
 
     # ---------------------------------------------------------- observations
+    def on_cloud(self, msg):
+        """Hand the cloud, in the tracking frame at its stamp, to the lidar-support gate."""
+        names = {f.name: f for f in msg.fields}
+        if not {'x', 'y', 'z'} <= set(names) or any(names[k].datatype != 7 for k in 'xyz'):
+            return
+        try:
+            R, p = unpack(self.tf.lookup_transform(self.odom, msg.header.frame_id,
+                                                   Time.from_msg(msg.header.stamp)))
+        except TransformException:
+            return
+        count = msg.width * msg.height
+        rows = np.frombuffer(bytes(msg.data), dtype=np.uint8,
+                             count=count * msg.point_step).reshape(count, msg.point_step)
+        order = '>f4' if msg.is_bigendian else '<f4'
+        xyz = np.stack([rows[:, names[k].offset:names[k].offset + 4].copy().view(order)[:, 0]
+                        for k in 'xyz'], axis=1)
+        xyz = xyz[np.isfinite(xyz).all(axis=1)]
+        self.filter.support.add(stamp_of(msg.header), p, xyz @ R.T + p)
+
     def on_observations(self, msg):
         self.backend = msg.backend or self.backend
         self.pending.append(msg)
@@ -267,6 +290,7 @@ class ObjectTracker(Node):
         assoc = self.filter.assoc
         values['id_assoc_share'] = f"{assoc['id'] / max(assoc['id'] + assoc['gate'], 1):.2f}"
         values['merged'] = self.filter.merged
+        values.update({f'lidar_{k}': v for k, v in self.filter.lidar_counts.items()})
         values.update({f'yaw_rate_{k}': v for k, v in self.filter.yaw_rate_from.items()})
         host = gethostname()
         result = self.heading.result(now)

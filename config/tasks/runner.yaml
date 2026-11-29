@@ -45,3 +45,7 @@ gate_pass:
   centre: true            # also the gate's middle, facing through it
   aligned_rad: 0.3        # rad of heading off the normal that counts as lined up
   aligned_m: 0.5          # m off the normal that counts as lined up
+  back_frac: 0.4          # a later gate's pre-gate at most this share of the way back to the
+                          # last exit (a tight chicane puts it among the last gate's buoys)
+  clear_m: 1.5            # m from every tracked buoy a pre-gate needs, else it is dropped
+                          # (half the hull's width 0.45 + padding + the inflation's edge)

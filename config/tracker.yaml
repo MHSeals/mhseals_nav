@@ -35,6 +35,34 @@
     # before a false merge, and buoys in view together are seen in the same frame anyway.
     # Buoys only: target boats really do pass close.
     merge: {groups: [buoy], radius_m: 0.5, co_seen_s: 5.0}
+    # lidar_support (lidar_support.py): a camera candidate confirms only after min_checks
+    # lidar-covered hits, at least min_fraction of them with min_points returns within
+    # bearing_deg (plus the class radius) of its bearing and between range_ratio x its range,
+    # and no more returns flanking it within flank_deg at that range than flank_ratio x those
+    # (a shore, not a buoy). range_ratio is the 11-28 sunset ZED: it read 0.55-0.95 of the
+    # lidar range; a lower bound under 1.0 let a yellow beyond the green ball borrow its
+    # returns. Clouds count within max_age_s of the frame; z_band is height in the tracking
+    # frame (base_link at 0). A candidate the lidar never covers (no cloud, out of range)
+    # confirms as before, counted lidar_uncovered in /perception/status. 11-28 capture
+    # points_174248: the 6 yellows were supported on 0-1% of frames, the ball 42%, the poles
+    # 40-71%.
+    lidar_support:
+      enabled: true
+      topic: /points
+      z_band: [-0.10, 3.0]
+      min_range_m: 1.0
+      max_range_m: 15.0
+      buffer_s: 0.5
+      max_age_s: 0.15
+      bearing_deg: 3.0
+      range_ratio: [1.0, 1.8]
+      range_margin_m: 0.0
+      flank_deg: 6.0
+      flank_ratio: 1.0
+      min_points: 3
+      thin: {match: ['*_pole_buoy'], min_points: 2}   # a pole returns fewer points
+      min_fraction: 0.25
+      min_checks: 10
     meas:
       min_sigma_m: 0.10
       range_frac: 0.03

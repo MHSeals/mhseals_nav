@@ -119,7 +119,8 @@ def aligned(gate, pose, rad, lateral):
             and abs(wrap(pose[2] - yaw)) <= rad)
 
 
-def chain(gates, corner_side, after, passing=None, start=None, skip_first=False):
+def chain(gates, corner_side, after, passing=None, start=None, skip_first=False,
+          obstacles=()):
     """One route through ``gates`` in order, with a mid-point where the route turns.
 
     When the next gate's lead-in lies more than ``corner_side`` m to the side of the
@@ -130,13 +131,22 @@ def chain(gates, corner_side, after, passing=None, start=None, skip_first=False)
     centre, and drops the first gate's pre-gate when the boat (``start``) already comes at
     it lined up; ``skip_first`` drops it anyway. Every later gate keeps its pre-gate: the
     boat leaves an exit turning, not lined up on the next gate.
+    In a tight chicane a later gate's pre-gate comes at most ``back_frac`` of the way back
+    to the last exit, and is dropped where it lies within ``clear_m`` of any of
+    ``obstacles`` (x, y: the tracked buoys, the costmap's own source): the centre and
+    exit then carry the alignment.
     """
     passing = passing or {}
     before, centre = passing.get('before_m', 1.5), passing.get('centre', False)
     route = []
     for index, gate in enumerate(gates):
-        lead_in, *rest = through(gate, before, after=after, centre=centre)
+        reach = before
+        if route and 'back_frac' in passing:  # no closer to the last gate than this share
+            reach = min(before, passing['back_frac'] * math.dist(route[-1][:2], gate[:2]))
+        lead_in, *rest = through(gate, reach, after=after, centre=centre)
         last = route[-1] if route else start
+        crowded = 'clear_m' in passing and any(
+            math.dist(lead_in[:2], o[:2]) < passing['clear_m'] for o in obstacles)
         if route:
             yaw = last[2]
             side = -(lead_in[0] - last[0]) * math.sin(yaw) + (lead_in[1] - last[1]) * math.cos(yaw)
@@ -145,7 +155,7 @@ def chain(gates, corner_side, after, passing=None, start=None, skip_first=False)
                 # The exit already faces the leg, so the turn begins at the gate.
                 route[-1] = (last[0], last[1], leg)
                 route.append(((last[0] + lead_in[0]) / 2, (last[1] + lead_in[1]) / 2, leg))
-        skip = index == 0 and (skip_first or (
+        skip = (crowded and centre) or index == 0 and (skip_first or (
             start is not None and 'aligned_rad' in passing
             and aligned(gate, start, passing['aligned_rad'], passing['aligned_m'])))
         route += rest if skip else [lead_in, *rest]

@@ -500,7 +500,8 @@ class GateRun(Driver):
                 self.decide('execute', f'{len(chain)} gate(s) ahead: through the middle')
             self.planned, self.looks, self.searched = chain, None, 0.0
             route = geometry.chain(chain, self.corner_side, self.exit_after + self.past,
-                                   self.passing, pose, self.past_lead_in(chain[0], pose))
+                                   self.passing, pose, self.past_lead_in(chain[0], pose),
+                                   [o[1:] for o in self.board.objects])
             self.drive(route, why=f'between gate {len(self.cleared) + 1} markers')
         state = self.driving()
         if state == 'RUNNING':
@@ -520,7 +521,8 @@ class GateRun(Driver):
                 self.past += self.retry_past
                 route = geometry.chain(self.planned, self.corner_side,
                                        self.exit_after + self.past, self.passing, pose,
-                                       self.past_lead_in(self.planned[0], pose))
+                                       self.past_lead_in(self.planned[0], pose),
+                                       [o[1:] for o in self.board.objects])
                 self.drive(route, why=f'on through gate {len(self.cleared) + 1}')
                 return Status.RUNNING
         self.planned = []  # re-send next tick, or the route ended past every gate

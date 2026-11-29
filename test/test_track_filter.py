@@ -8,7 +8,8 @@ import pytest
 
 from tracker_fixtures import CFG, fixed_pose, frame, ob, yawing_pose
 from mhseals_nav.track_filter import (
-    MOTION_MOVING, MOTION_STATIC, MOTION_UNKNOWN, SOURCE_LIVE, SOURCE_PRIOR, TrackFilter)
+    LIDAR_SUPPORTED, LIDAR_UNCOVERED, MOTION_MOVING, MOTION_STATIC, MOTION_UNKNOWN, SOURCE_LIVE,
+    SOURCE_PRIOR, TrackFilter)
 
 RATE = 15.0
 
@@ -505,3 +506,54 @@ def test_a_filter_from_raw_tracker_yaml_takes_the_camera_fov():
     assert not f.in_fov(R, p, 'base_link', (fov['range'] + 0.1, 0.0))
     side = fov['hfov'] / 2 + 0.05
     assert not f.in_fov(R, p, 'base_link', (math.cos(side), math.sin(side)))
+
+
+def polar(rng, bearing_deg, z=0.05):
+    b = math.radians(bearing_deg)
+    return [rng * math.cos(b), rng * math.sin(b), z]
+
+
+def lake_cloud(t):
+    """The 11-28 scene: a ball and a thin pole as compact returns, a shore wall at 12 m."""
+    ball = [polar(8.0 + d, a) for d, a in ((0, -0.4), (0.05, 0), (0, 0.4), (0.1, 0.2))]
+    pole = [polar(8.0, -20.0, z) for z in (0.3, 0.6)]               # two returns: thin
+    shore = [polar(12.0, a) for a in np.arange(20.0, 45.0, 0.5)]
+    return np.array(ball + pole + shore)
+
+
+def test_lidar_support_confirms_buoys_with_returns_and_holds_camera_ghosts():
+    """11-28: sunset yellows had no lidar return; the ball and the poles did.
+
+    The camera reads each buoy short (6 of 8 m, as the ZED did). A ghost over open water
+    and a ghost in front of the shore (returns in its range window, but filling the flanks
+    too) stay candidates; the pole confirms on two returns (its class allowance), the ball
+    on four.
+    """
+    f = TrackFilter(CFG)
+    scene = [ob('green_buoy', *polar(6.0, 0.0)[:2]), ob('red_pole_buoy', *polar(6.0, -20)[:2]),
+             ob('yellow_buoy', *polar(6.0, 10.0)[:2]), ob('blue_buoy', *polar(8.0, 32)[:2])]
+    t = 0.0
+    for k in range(int(4.0 * RATE)):
+        t = (k + 1) / RATE
+        f.support.add(t - 0.05, (0.0, 0.0, 0.0), lake_cloud(t))
+        f.step(frame(t, list(scene)), t, fixed_pose)
+    confirmed = {tr.class_id: tr.lidar for tr in f.tracks}
+    assert confirmed == {'green_buoy': LIDAR_SUPPORTED, 'red_pole_buoy': LIDAR_SUPPORTED}
+    held = {tr.class_id for tr in f.all if not tr.confirmed}
+    assert held == {'yellow_buoy', 'blue_buoy'}
+    assert f.lidar_counts['supported'] == 2 and f.lidar_counts['uncovered'] == 0
+
+
+def test_without_lidar_coverage_a_candidate_confirms_as_before_and_is_flagged():
+    """No cloud (or out of range): the camera alone confirms, counted as uncovered."""
+    f = TrackFilter(CFG)
+    run(f, lambda t: [ob('yellow_buoy', 6.0, 0.0)], 1.0)
+    far = TrackFilter(CFG)
+    beyond = CFG['lidar_support']['max_range_m'] + 2.0
+    for k in range(int(1.0 * RATE)):
+        t = (k + 1) / RATE
+        far.support.add(t, (0.0, 0.0, 0.0), lake_cloud(t))
+        far.step(frame(t, [ob('yellow_buoy', beyond, 0.0)]), t, fixed_pose)
+    for g in (f, far):
+        (track,) = g.tracks
+        assert track.lidar == LIDAR_UNCOVERED and g.lidar_counts['uncovered'] == 1

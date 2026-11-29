@@ -167,7 +167,7 @@ When a task's objects are not in sight, it searches rather than waits (`tasks/se
 
 Every route goes out to Nav2 through one place, `interface.Navigator.send`, which makes it drivable for this boat (`config/tasks/runner.yaml`):
 - No turn on the spot: a look or turn in place becomes a point `reach.turn_step` m out on the new heading, and an end faced more than `reach.final_turn_max` off the way in gets a lead-in `reach.lead_in` m before it (`geometry.reachable`). The lake preset has no goal-heading spin, so a turn in place only creeps to the goal checker's edge. Precise ends (the berth) and BackUp are sent as planned.
-- Every gate is met lined up (`gate_pass`): a pre-gate `before_m` out on its normal, its centre, then the exit (`geometry.chain`); only a first gate the boat already faces on its normal goes without the pre-gate.
+- Every gate is met lined up (`gate_pass`): a pre-gate `before_m` out on its normal, its centre, then the exit (`geometry.chain`); only a first gate the boat already faces on its normal goes without the pre-gate. In a tight chicane a later pre-gate comes at most `back_frac` of the way back to the last exit, and one within `clear_m` of a tracked buoy is dropped (the centre and exit carry the alignment).
 - No pose outside the rolling global costmap: a longer route goes as legs, each in reach of where it starts (`geometry.legs`, `window_margin_m`).
 - Time limits follow the boat: every task's `time_limit` and `timeout` is written for `time_limits_at_mps` (0.4 m/s). A run whose Nav2 controller is launched slower (`FollowPath.vx_max`, the measured `nav2_limits`) stretches them by that ratio, never shrinks them. A mission's timeslot is the competition's, so it never stretches.
 

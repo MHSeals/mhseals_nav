@@ -311,8 +311,9 @@ class PlanChainBack(Leaf):
             self.feedback_message = f'no {self.source} gates to go back through'
             return Status.FAILURE
         back = [(x, y, geometry.wrap(yaw + math.pi)) for x, y, yaw in reversed(gates)]
-        self.board.set(self.key, geometry.chain(back, self.corner_side, self.after,
-                                                self.passing), overwrite=True)
+        self.board.set(self.key, geometry.chain(
+            back, self.corner_side, self.after, self.passing,
+            obstacles=[o[1:] for o in self.board.objects or ()]), overwrite=True)
         return Status.SUCCESS
 
 
