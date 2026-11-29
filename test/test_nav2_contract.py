@@ -61,9 +61,10 @@ def test_follow_path_is_the_one_velocity_source():
     mppi = out['controller_server']['ros__parameters']['FollowPath']
     assert (mppi['rotate_to_heading_angular_vel'], mppi['max_angular_accel']) == (mppi['wz_max'], mppi['az_max'])
     smoother = out['velocity_smoother']['ros__parameters']
-    # The smoother passes everything MPPI may command, sway included, and no more.
+    # The smoother passes everything MPPI may command, sway included, and no more, except a recovery's
+    # own reverse (recovery_vx_min), which only widens its reverse floor.
     assert smoother['max_velocity'] == [mppi['vx_max'], mppi['vy_max'], mppi['wz_max']]
-    assert smoother['min_velocity'] == [mppi['vx_min'], -mppi['vy_max'], -mppi['wz_max']]
+    assert smoother['min_velocity'] == [min(mppi['vx_min'], mppi['recovery_vx_min']), -mppi['vy_max'], -mppi['wz_max']]
     assert smoother['max_accel'] == [mppi['ax_max'], mppi['ay_max'], mppi['az_max']]
     assert smoother['max_decel'] == [mppi['ax_min'], -mppi['ay_max'], -mppi['az_max']]
     behavior = out['behavior_server']['ros__parameters']

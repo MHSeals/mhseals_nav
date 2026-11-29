@@ -42,6 +42,14 @@ unstick:
   back_m: 1.5             # m straight back (BackUp stops itself at an obstacle behind)
   speed: 0.1              # m/s, the velocity smoother's reverse limit
   seconds: 30.0           # s allowed for it
+  # A BackUp that does not move the boat (Nav2 refuses one whose padded footprint already
+  # overlaps an obstacle: COLLISION_AHEAD at once) gets a timed raw nudge on the hold
+  # topic, straight back or to the side that opens the most room from the tracked buoys
+  # at every step; it stops at nudge_m moved, after nudge_s, or once the room shrinks.
+  nudge_speed: 0.05       # m/s (a raw -0.05 moved the twin 0.38 m in 8 s)
+  nudge_s: 6.0            # s at most
+  nudge_m: 0.3            # m moved, then the same route again
+  nudge_shrink_m: 0.05    # m the room may shrink before it stops
 # How every gate is passed (channel, debris, entry, speed, the way back: geometry.chain):
 # a pre-gate before_m out on the gate's normal facing through it, the gate's centre, then
 # the exit past it. A slow-turning boat reaching a gate stepped 1-1.5 m sideways came in

@@ -1074,3 +1074,46 @@ def test_a_boat_started_beside_an_obstacle_backs_away_and_searches_on():
     assert outcome == 'RUNNING', decisions[-6:]
     assert world.backed >= 1 and any(r.endswith('backing away') for r in decisions)
     assert math.dist(world.pose[:2], (0.0, 0.0)) > 5.0  # searching on, away from the pole
+
+
+class Overlapping(Beside):
+    """As Beside, with Nav2's BackUp refusing at once (its footprint already over the pole:
+    COLLISION_AHEAD) and the hold topic's raw command moving the boat, as on Nav2 1.3.12."""
+
+    def __init__(self, params, obstacle, near, **kwargs):
+        super().__init__(params, obstacle, near, **kwargs)
+        self.cmd, self.nudged = (0.0, 0.0), 0.0
+        self.course = self.course + [('green_pole_buoy', *obstacle)]
+
+    def nudge(self, vx, vy):
+        self.cmd = (vx, vy)
+
+    def hold(self):
+        self.cmd = (0.0, 0.0)
+
+    def drive(self):
+        x, y, yaw = self.pose
+        vx, vy = self.cmd
+        if vx or vy:
+            c, s = math.cos(yaw), math.sin(yaw)
+            step = (vx * c - vy * s, vx * s + vy * c)
+            self.pose = (x + step[0] * self.dt, y + step[1] * self.dt, yaw)
+            self.nudged += math.hypot(*step) * self.dt
+        goal = self.goal
+        if goal is not None and not goal.done and goal.reverse is not None:
+            goal.done, goal.status = True, 'ABORTED'  # COLLISION_AHEAD, unmoved
+            return
+        super().drive()
+
+
+def test_a_boat_its_backup_cannot_move_is_nudged_clear_and_drives_on():
+    """BackUp refuses at once beside the pole; a raw nudge away from it, then the search."""
+    from mhseals_nav.tasks.host import MissionHost
+    params = load_params('speed_challenge', config_path('mission_2026.yaml'))
+    world = Overlapping(params, obstacle=(1.0, -0.8), near=1.6, course=COURSE_2026, host=False)
+    world.host = MissionHost('speed_challenge', params, world, world.sink, lambda: world.now)
+    outcome, _ = world.run(240.0)
+    decisions = [d['reason'] for e, d in world.events if e == 'decision']
+    assert outcome in ('RUNNING', 'SUCCESS'), decisions[-6:]
+    assert any(r.startswith('BackUp did not move it: nudging') for r in decisions)
+    assert 0.0 < world.nudged and math.dist(world.pose[:2], (0.0, 0.0)) > 5.0

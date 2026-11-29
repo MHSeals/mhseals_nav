@@ -84,7 +84,7 @@ class Driver(Leaf):
 
     def initialise(self):
         self.goal = self.old = self.queued = self.outcome = self.anchor = None
-        self.superseded, self.backing = [], None
+        self.superseded, self.backing, self.nudging = [], None, None
 
     def drive(self, route, precise=False, why=''):
         if not route or self.navigator is None:
@@ -128,9 +128,13 @@ class Driver(Leaf):
         if self.backing is not None:  # backing away, then the same route again
             if not self.backing.done:
                 return 'RUNNING'
-            self.backing, self.goal = None, None
+            backing, self.backing, self.goal = self.backing, None, None
             if self.queued is not None:
                 self.queued['tries'] = 0
+            if self.nudge_start(backing):
+                return 'RUNNING'
+        if self.nudging is not None and self.nudge_step():
+            return 'RUNNING'
         now = self.board.now
         self.superseded = [goal for goal in self.superseded if not goal.done]
         if self.queued is not None and self.goal is None:
@@ -193,10 +197,63 @@ class Driver(Leaf):
         nav.stuck_aborts = 0
         self.backing = nav.send([tuple(pose)], why='back away: Nav2 cannot start here',
                                 reverse=(cfg['back_m'], cfg['speed'], cfg['seconds']))
+        if self.backing is not None:
+            self.backing.start = tuple(pose)
         if self.backing is None:  # no backup server, or the run is closed
             return False
         self.decide('unstick', f'{cfg["aborts"]} goals given up at once: backing away')
         self.goal = None
+        return True
+
+    def clearance(self, point):
+        """Distance (m) from ``point`` to the nearest tracked object (inf: none)."""
+        return min((math.dist(point[:2], (x, y)) for _, x, y in self.board.objects or ()),
+                   default=math.inf)
+
+    def nudge_start(self, backing):
+        """After a BackUp that did not move the boat, start a timed raw nudge (True: started).
+
+        Nav2's behaviours refuse to move a footprint already over an obstacle's lethal
+        cells (COLLISION_AHEAD at once). The nudge goes straight back, or to either side,
+        whichever opens the most room from the tracked objects over ``nudge_m``, and only
+        one that opens room at every step of the way; none does, no nudge.
+        """
+        cfg, pose = self.limits.get('unstick') or {}, self.board.pose
+        start = getattr(backing, 'start', None)
+        nav = self.navigator
+        if not cfg.get('nudge_speed') or pose is None or not hasattr(nav, 'nudge'):
+            return False
+        if start is not None and math.dist(pose[:2], start[:2]) >= cfg['moved_m']:
+            return False  # the BackUp moved it
+        here, best = self.clearance(pose), None
+        for name, bx, by in (('back', -1.0, 0.0), ('left', 0.0, 1.0), ('right', 0.0, -1.0)):
+            c, s_ = math.cos(pose[2]), math.sin(pose[2])
+            way = (bx * c - by * s_, bx * s_ + by * c)
+            steps = [self.clearance((pose[0] + way[0] * d, pose[1] + way[1] * d))
+                     for d in (cfg['nudge_m'] * k / 4 for k in range(1, 5))]
+            if all(b > a for a, b in zip([here] + steps, steps)) and (
+                    best is None or steps[-1] > best[0]):
+                best = (steps[-1], name, bx, by)
+        if best is None:
+            self.decide('unstick', 'no room to nudge away from the obstacle')
+            return False
+        _, name, bx, by = best
+        speed = cfg['nudge_speed']
+        self.nudging = {'from': tuple(pose), 'cmd': (bx * speed, by * speed), 'room': here,
+                        'until': self.board.now + cfg['nudge_s']}
+        self.decide('unstick', f'BackUp did not move it: nudging {name}')
+        return True
+
+        """Nudge on until nudge_m moved, nudge_s gone or the room shrinks (True: on)."""
+        """Keep nudging until ``nudge_m`` moved, ``nudge_s`` gone or the room shrinks (True: on)."""
+        cfg, n, pose = self.limits['unstick'], self.nudging, self.board.pose
+        if (pose is None or self.board.now >= n['until']
+                or math.dist(pose[:2], n['from'][:2]) >= cfg['nudge_m']
+                or self.clearance(pose) < n['room'] - cfg['nudge_shrink_m']):
+            self.nudging = None
+            self.navigator.hold()  # stop, then the same route again
+            return False
+        self.navigator.nudge(*n['cmd'])
         return True
 
     def action(self, route, precise):

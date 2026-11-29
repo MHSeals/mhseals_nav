@@ -31,7 +31,7 @@ def test_nondefault_complete_consumer_fixture(base):
     assert follow['max_angular_accel'] == .5
     smoother = result['velocity_smoother']['ros__parameters']
     assert smoother['max_velocity'] == [.6, .12, .2]
-    assert smoother['min_velocity'] == [-.1, -.12, -.2]
+    assert smoother['min_velocity'] == [-.15, -.12, -.2]   # the base's recovery_vx_min -0.15, under vx_min
     assert result['planner_server'] == base['planner_server']
     assert base == before
 

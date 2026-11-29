@@ -78,6 +78,10 @@ controller_server:
       wz_std: 0.15
       vx_max: 0.4
       vx_min: -0.1
+      # Reverse the velocity smoother lets through for a recovery or an unstick that drives /cmd_vel_nav
+      # itself (Nav2's BackUp cannot start from a footprint already on an obstacle: error 714). MPPI keeps
+      # vx_min; only the smoother's reverse floor is the more negative of the two (navigation_config.derived).
+      recovery_vx_min: -0.15
       vy_max: 0.15
       wz_max: 0.3
       ax_max: 0.3

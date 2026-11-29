@@ -145,6 +145,11 @@ def derived(config, original=None):
         return sign * value
     for section, key, source in targets:
         section[key] = [limit(name) for name in source] if isinstance(source, tuple) else limit(source)
+    # A recovery's own reverse (recovery_vx_min, FollowPath's key) widens only the smoother's floor:
+    # MPPI stays held to vx_min, and a value above vx_min never narrows it.
+    recovery = follow.get('recovery_vx_min')
+    if smoother is not None and isinstance(recovery, (int, float)) and not isinstance(recovery, bool):
+        smoother['min_velocity'][0] = min(smoother['min_velocity'][0], recovery)
     return result
 
 

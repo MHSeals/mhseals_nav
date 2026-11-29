@@ -234,3 +234,26 @@ def test_nav2_params_has_only_node_sections():
     for node, section in config.items():
         assert is_node_section(section), node
     assert 'ceilings' not in config
+
+
+def test_recovery_reverse_widens_only_the_smoother_floor():
+    """recovery_vx_min lowers the smoother's reverse floor for a recovery's own /cmd_vel_nav; MPPI keeps vx_min,
+    and a recovery value above vx_min never narrows the floor."""
+    def run(recovery):
+        config = {'controller_server': {'ros__parameters': {'FollowPath': {**LIMITS, 'vx_min': -.05,
+                                                                           'recovery_vx_min': recovery}}},
+                  'velocity_smoother': {'ros__parameters': {}}}
+        return derived(config)
+    result = run(-.15)
+    assert result['velocity_smoother']['ros__parameters']['min_velocity'] == [-.15, -.15, -.3]
+    assert result['controller_server']['ros__parameters']['FollowPath']['vx_min'] == -.05
+    assert run(0.)['velocity_smoother']['ros__parameters']['min_velocity'][0] == -.05
+
+
+def test_packaged_lake_launch_lets_recoveries_reverse_faster_than_mppi():
+    """The packaged base and lake preset: MPPI reverses at most 0.05 m/s, the smoother passes 0.15."""
+    from mhseals_nav.startup_projection import compile_navigation
+    nav = compile_navigation(str(CONFIG / 'nav2_params.yaml'), str(CONFIG / 'missing-state.yaml'),
+                             sim='true', preset='lake', share=CONFIG.parent)
+    assert nav['controller_server']['ros__parameters']['FollowPath']['vx_min'] == -.05
+    assert nav['velocity_smoother']['ros__parameters']['min_velocity'][0] == -.15

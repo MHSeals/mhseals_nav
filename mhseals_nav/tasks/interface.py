@@ -185,6 +185,17 @@ class Navigator:
         if not self.closed:
             self.zero.publish(Twist())
 
+    def nudge(self, vx, vy):
+        """Command a small raw body velocity through the smoother (the unstick's last resort).
+
+        Nav2's own behaviours refuse to move a footprint that already overlaps an
+        obstacle (COLLISION_AHEAD); the smoother still passes this. Never after close.
+        """
+        if not self.closed:
+            twist = Twist()
+            twist.linear.x, twist.linear.y = float(vx), float(vy)
+            self.zero.publish(twist)
+
     def _driven(self, message):
         v, w = message.linear, message.angular
         if any((v.x, v.y, v.z, w.x, w.y, w.z)):
