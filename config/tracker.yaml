@@ -35,6 +35,11 @@
     # before a false merge, and buoys in view together are seen in the same frame anyway.
     # Buoys only: target boats really do pass close.
     merge: {groups: [buoy], radius_m: 0.5, co_seen_s: 5.0}
+    # class_vote: each track keeps its class scores, decaying with tau_s, and reports the
+    # argmax once it leads the current class by margin (within the class group). A candidate
+    # on the lidar returns of a confirmed track (lidar_support.owned_m) folds its votes into
+    # it rather than waiting held: 11-28 the red pole confirmed first as red_buoy.
+    class_vote: {tau_s: 10.0, margin: 1.3}
     # lidar_support (lidar_support.py): a camera candidate confirms only after min_checks
     # lidar-covered hits, at least min_fraction of them with min_points returns within
     # bearing_deg (plus the class radius) of its bearing and between range_ratio x its range,

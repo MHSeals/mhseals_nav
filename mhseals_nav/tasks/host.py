@@ -21,6 +21,8 @@ thruster-health check from it).
 """
 
 
+import math
+
 from mhseals_nav.tasks import load_config, speed, tracks as track_memory
 from mhseals_nav.tasks.actuators import fitted
 from mhseals_nav.tasks.behaviours import SpeedCap
@@ -62,6 +64,7 @@ class MissionHost:
         # is the competition's slot, which does not.
         self.stretch_timeout = task != 'mission'
         self.time_scale, self.asked_vx_at = 1.0, None
+        self.vx_scale, self.base_timeout, self.travelled, self.last_pose = 1.0, None, 0.0, None
         self.objects, self.tracks, self.memory, self.priors = [], [], [], []
         self.heard_at = None  # the last tracker message's time: the speed profile's feed
         self.memory_horizon = float(params.get('memory', 5.0))
@@ -219,6 +222,7 @@ class MissionHost:
             self.report('task_started', time_limit_s=self.timeout)
         if self.asked_vx_at is not True:
             self.scale_time(now)
+        self.pace(pose, now)
         # Forget tracks the tracker stopped sending: it may have died.
         if self.memory:
             before = len(self.memory)
@@ -281,12 +285,42 @@ class MissionHost:
         if vx is None:
             self.decide('time', f"time limits as written: {why or 'no controller vx_max'}")
             return
-        self.time_scale = time_scale(vx, self.config['time_limits_at_mps'])
-        self.board.time_scale = self.time_scale
+        self.vx_scale = time_scale(vx, self.config['time_limits_at_mps'])
+        self.set_scale(self.vx_scale, f'vx {vx:.2f} m/s')
+
+    def pace(self, pose, now):
+        """Stretch the limits to the pace the boat actually makes (its mean speed so far).
+
+        The YAMLs' limits are written for time_limits_at_mps over the whole course; a boat
+        whose controller allows that much still makes less once its turns and stops count
+        (sim T1: vx 0.4, 0.22 m/s through the debris field). After ``pace_after_m`` metres
+        the scale is time_limits_at_mps over the mean speed, never below the vx scale and
+        at most ``time_scale_max``, so a slow boat that keeps going is not timed out while
+        a stopped one still is.
+        """
+        if pose is None:
+            return
+        if self.last_pose is not None:
+            self.travelled += math.dist(pose[:2], self.last_pose[:2])
+        self.last_pose = pose
+        elapsed = now - self.started
+        if self.travelled < float(self.config['pace_after_m']) or elapsed <= 0:
+            return
+        mean = self.travelled / elapsed
+        scale = max(self.vx_scale, time_scale(mean, self.config['time_limits_at_mps']))
+        self.set_scale(min(scale, float(self.config['time_scale_max'])),
+                       f'mean {mean:.2f} m/s', quiet=True)
+
+    def set_scale(self, scale, why, quiet=False):
+        """Set the run's time scale (Deadlines read it every tick); say so on a real change."""
+        if self.base_timeout is None:
+            self.base_timeout = self.timeout
+        before, self.time_scale = self.time_scale, scale
+        self.board.time_scale = scale
         if self.stretch_timeout:
-            self.timeout *= self.time_scale
-        if self.time_scale > 1.0:
-            self.decide('time', f'time limits x{self.time_scale:.2f} for vx {vx:.2f} m/s')
+            self.timeout = self.base_timeout * scale
+        if abs(scale - before) >= (0.1 if quiet else 1e-9) and scale > 1.0:
+            self.decide('time', f'time limits x{scale:.2f} for {why}')
 
     def recognise(self, now):
         if self.recogniser is None:

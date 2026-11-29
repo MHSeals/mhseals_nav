@@ -14,6 +14,12 @@ mux_start_wait_s: 10.0    # s at start for the first state: discovery on a loade
 # mission's timeslot is the competition's and never stretches.
 time_limits_at_mps: 0.4   # m/s (the field speed the tasks were tuned at)
 vx_wait_s: 10.0           # s at start for the controller's vx_max, then the limits as written
+# The pace the boat makes stretches them too: after pace_after_m metres, by
+# time_limits_at_mps / its mean speed so far (turns and stops count), at most
+# time_scale_max, so a slow boat that keeps going is not timed out and a stopped one is.
+# The handbook (2026, 3.2) sets no per-task time, only the run's slot: these limits are ours.
+pace_after_m: 20.0        # m driven before the mean speed counts
+time_scale_max: 2.5       # at most this much longer than written
 # A route reaching beyond Nav2's rolling global costmap (its width/height, asked of the
 # costmap) goes as legs, each pose within half the window less this of where the leg starts.
 window_margin_m: 5.0      # m the boat may move while a leg is planned and replanned

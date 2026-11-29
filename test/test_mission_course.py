@@ -990,12 +990,22 @@ def test_a_slower_boat_gets_its_time_limits_stretched_by_its_speed():
     """
     params = dict(mission('mission_2026.yaml'), tasks=['nav_channel'])
     params['nav_channel'] = dict(params['nav_channel'], time_limit=80.0)
+    no_pace = {'pace_after_m': 1e9}  # the controller's limit alone
     for written_at, want in ((0.4, 'SUCCESS'), (0.286, 'FAILURE')):
-        world = Slow(dict(params, runner={'time_limits_at_mps': written_at}), reach=REACH,
-                     course=SEED_2026, speed=0.286)
+        world = Slow(dict(params, runner={'time_limits_at_mps': written_at, **no_pace}),
+                     reach=REACH, course=SEED_2026, speed=0.286)
         outcome, elapsed = world.run(600.0)
         assert outcome == want and world.host.time_scale == pytest.approx(written_at / 0.286)
         assert world.host.timeout == params['timeout']  # the competition's slot: never
+    # Its pace counts too. A controller launched at 0.4 m/s (no vx stretch) on a boat
+    # whose turns and look leave the mean near 0.22 m/s, as in sim T1: the limit stretches
+    # to the pace (at most time_scale_max), so the slow boat that keeps going clears it.
+    for most, want in ((2.5, 'SUCCESS'), (1.0, 'FAILURE')):
+        world = Slow(dict(params, runner={'time_scale_max': most}), reach=REACH,
+                     course=SEED_2026, speed=0.286)
+        world.controller_vx_max = lambda: 0.4
+        outcome, _ = world.run(600.0)
+        assert outcome == want and 1.0 <= world.host.time_scale <= most
 
 
 @pytest.mark.parametrize('task', ['speed_challenge', 'docking'])

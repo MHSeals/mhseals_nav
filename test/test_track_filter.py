@@ -589,8 +589,8 @@ def test_water_specks_and_an_owned_object_do_not_support_a_camera_ghost():
     """11-28: a camera green_pole ghost sat over water specks (z -0.08, intensity ~2, one
     scan in many) and on the bearing of the ball, which a track already stood on.
 
-    The ball (intensity 12, every scan) confirms; the ghost over the specks and a second class
-    on the ball's returns stay candidates.
+    The ball (intensity 12, every scan) confirms; the ghost over the specks stays a candidate,
+    and a second class on the ball's returns folds into the ball (its votes do not win).
     """
     f = TrackFilter(CFG)
     rng = np.random.default_rng(5)
@@ -609,5 +609,42 @@ def test_water_specks_and_an_owned_object_do_not_support_a_camera_ghost():
             scene.append(ob('yellow_buoy', *polar(5.5, 0.5)[:2]))
         f.step(frame(t, scene), t, fixed_pose)
     assert {tr.class_id for tr in f.tracks} == {'green_buoy'}
-    assert {tr.class_id for tr in f.all if not tr.confirmed} == {'green_pole_buoy', 'yellow_buoy'}
-    assert f.lidar_counts['owned'] > 0
+    assert {tr.class_id for tr in f.all if not tr.confirmed} == {'green_pole_buoy'}
+    (ball,) = f.tracks
+    assert f.lidar_counts['folded'] > 0 and ball.votes['yellow_buoy'] > 0
+
+
+def test_a_class_that_confirmed_first_yields_to_the_majority_on_the_same_object():
+    """11-28: the red pole confirmed first as red_buoy and owned its returns.
+
+    The pole's own detections (the majority, scored higher) land on the same lidar object;
+    they fold into the track, whose reported class turns red_pole_buoy. One track remains.
+    """
+    f = TrackFilter(CFG)
+    t = 0.0
+    for k in range(int(8.0 * RATE)):
+        t = (k + 1) / RATE
+        f.support.add(t - 0.05, (0.0, 0.0, 0.0), lake_cloud(t), None)
+        early = t < 1.5
+        scene = [ob('red_buoy' if early else 'red_pole_buoy', *polar(6.0, 0.0)[:2],
+                    score=0.5 if early else 0.7)]
+        f.step(frame(t, scene), t, fixed_pose)
+    (track,) = f.tracks
+    assert track.class_id == 'red_pole_buoy' and f.reclassed == 1
+    assert len(f.all) == 1 or all(not tr.confirmed for tr in f.all if tr is not track)
+
+
+def test_a_coasting_static_buoy_does_not_take_a_detection_metres_away():
+    """11-28: a green pole out of view for 15 s took a ghost's detection 8 m away (its
+    predicted P had grown); it gates at its measured covariance and stays put."""
+    away = (4.0, 19.0)                  # the camera looks back while the pole coasts
+    pose_at = yawing_pose(lambda t: math.pi if away[0] <= t < away[1] else 0.0)
+    f = TrackFilter(CFG)
+    t = run(f, lambda t: [ob('green_pole_buoy', 8.0, -3.0)], 4.0, pose_at=pose_at)
+    (pole,) = f.tracks
+    assert pole.motion == MOTION_STATIC
+    # Back in view, nothing seen for 4 s: the yaw-rate lag window (3 s) forgets the turn.
+    t = run(f, lambda t: [], 19.0, start=t, pose_at=pose_at)
+    run(f, lambda t: [ob('green_pole_buoy', 4.0, 3.0)], 0.5, start=t, pose_at=pose_at)
+    assert any(tr is pole for tr in f.all)
+    assert pole.x[:2] == pytest.approx([8.0, -3.0], abs=0.2)

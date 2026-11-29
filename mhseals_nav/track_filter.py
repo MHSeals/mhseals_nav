@@ -55,6 +55,9 @@ class TrackState:
     lidar_checks: int = 0          # candidate hits the lidar covered, and those it supported
     lidar_hits: int = 0
     lidar: int = 0                 # LIDAR_* at confirmation
+    votes: dict = field(default_factory=dict)     # class -> decaying sum of scores
+    vote_t: float = 0.0
+    owner: object = None           # a confirmed track whose lidar returns this candidate is on
 
     def __post_init__(self):
         if self.seen_xy is None:
@@ -118,7 +121,8 @@ class TrackFilter:
         support = self.cfg.get('lidar_support') or {}
         self.support = LidarSupport(support) if support.get('enabled') else None
         self.lidar_counts = {'supported': 0, 'uncovered': 0, 'held': 0, 'refined': 0,
-                             'owned': 0}
+                             'owned': 0, 'folded': 0}
+        self.reclassed = 0
         self._support_of = {}       # id(observation) -> (covered, supported), this frame
 
     @property
@@ -235,6 +239,18 @@ class TrackFilter:
         d2 = float(nu @ np.linalg.solve(S, nu))
         return d2, H, nu, S, use_v
 
+    def _static_d2(self, track, gate, Rz):
+        """Gate a confirmed STATIC track at its last measured covariance, not the predicted one.
+
+        A static track out of view holds its position while P grows with the CV prediction
+        (3 m in 10 s at sigma_v0 0.3): 11-28 a coasting green pole took a ghost's detection
+        8 m away. Its estimate does not move, so its gate should not grow either.
+        """
+        if not track.confirmed or track.motion != MOTION_STATIC or gate[4]:
+            return gate[0]
+        nu = gate[2]
+        return float(nu @ np.linalg.solve(track.seen_P + Rz, nu))
+
     def _compatible(self, track, class_id):
         if track.class_id == class_id:
             return True
@@ -318,14 +334,18 @@ class TrackFilter:
         for i, (ob, z, Rz, vel) in enumerate(rows):
             if i in matched_obs:
                 continue
+            owner = self._owner(ob)
             for k, track in enumerate(live):
                 if k in matched_tracks or not self._compatible(track, ob.class_id):
                     continue
+                if owner is not None and track is not owner:
+                    continue        # its lidar returns are another track's object
                 gate = self._innovation(track, z, Rz, vel)
-                d2s.append((i, k, gate[0]))
+                d2 = self._static_d2(track, gate, Rz)
+                d2s.append((i, k, d2))
                 limit = self.cfg['gate_chi2_v'] if gate[4] else self.cfg['gate_chi2']
-                if gate[0] < limit:
-                    candidates.append((gate[0], i, k, gate))
+                if d2 < limit:
+                    candidates.append((d2, i, k, gate))
         for _, i, k, gate in sorted(candidates, key=lambda c: c[:3]):
             if i in matched_obs or k in matched_tracks:
                 continue
@@ -353,11 +373,18 @@ class TrackFilter:
                 nearest[i] = min(nearest[i], d2)
         cand = self.cfg['candidate']
         for i, (ob, z, Rz, vel) in enumerate(rows):
+            owner = self._owner(ob)
+            if i not in matched_obs and owner is not None:
+                # The lidar says it is a confirmed track's object: a class vote, not a track.
+                self._vote(owner, ob.class_id, ob.score, t)
+                self.lidar_counts['folded'] += 1
+                continue
             # Nearer than min_range_m an observation may update a track but never seeds one.
             if i not in matched_obs and nearest[i] >= cand['exclusion_chi2'] and \
                     math.hypot(*(z[:2] - p[:2])) >= cand['min_range_m']:  # tracking frame
                 self._start(ob, obs.backend, z, Rz, vel, t)
         self._miss_in_fov(R, p, frame, live, matched_tracks, t)
+        self._fold_owned(t)
         self._merge(t)
         self.expire(max(now, t))
         return True
@@ -409,6 +436,7 @@ class TrackFilter:
         track.seen_xy, track.seen_P = track.x[:2].copy(), track.P[:2, :2].copy()
         alpha = self.cfg['score_alpha']
         track.score += alpha * (ob.score - track.score)
+        self._vote(track, ob.class_id, ob.score, t)
         size = np.array([ob.size.x, ob.size.y, ob.size.z])
         if np.any(size):
             track.size = size if not np.any(track.size) else \
@@ -499,7 +527,8 @@ class TrackFilter:
             t=t, first_seen=t, last_seen=t, score=float(ob.score),
             motion=self._prior_motion(ob.class_id), z=float(z[2]),
             size=np.array([ob.size.x, ob.size.y, ob.size.z]), backend=backend,
-            backend_id=ob.backend_id, hits=1, hit_times=[t])
+            backend_id=ob.backend_id, hits=1, hit_times=[t],
+            votes={ob.class_id: float(ob.score)}, vote_t=t)
         self.next_id += 1
         self._lidar_check(track, ob)
         track.confirmed = self.cfg['candidate']['hits'] <= 1 and self._lidar_allows(track)
@@ -514,20 +543,18 @@ class TrackFilter:
         frame's pose and heading terms, which the lidar shares) in place of the ZED's depth
         and its depth_k term.
         """
-        self._support_of[id(ob)] = (False, False, False)
+        self._support_of[id(ob)] = (False, False, None)
         if self.support is None:
             return ob, z, Rz, velocity
         radii = self.cfg.get('radius', {})
         radius = radii.get(ob.class_id, radii.get('default', 0.0))
         covered, _, supported, centroid = self.support.locate(t, ob.class_id, z[:2], radius)
-        if supported and any(
-                tr.confirmed and math.hypot(*(tr.x[:2] - centroid)) <= self.support.cfg['owned_m']
-                for tr in self.all):
-            # Returns a confirmed track already stands on: a second class on the same object
-            # (11-28: a camera green_pole on the bearing of the ball and the red pole).
-            self._support_of[id(ob)] = (covered, False, True)
-        else:
-            self._support_of[id(ob)] = (covered, supported, False)
+        owner = next((tr for tr in self.all if supported and tr.confirmed and math.hypot(
+            *(tr.x[:2] - centroid)) <= self.support.cfg['owned_m']), None)
+        # Returns a confirmed track already stands on: a second class on the same object
+        # (11-28: a camera green_pole on the bearing of the ball and the red pole). It gives
+        # no support; a candidate on them folds its class votes into that track instead.
+        self._support_of[id(ob)] = (covered, supported and owner is None, owner)
         cfg = self.support.cfg
         if not (supported and cfg.get('refine')):
             return ob, z, Rz, velocity
@@ -547,13 +574,55 @@ class TrackFilter:
         self.lidar_counts['refined'] += 1
         return ob, z, Rz, velocity
 
+    def _owner(self, ob):
+        owner = self._support_of.get(id(ob), (False, False, None))[2]
+        return owner if owner is not None and owner.group == self.group(ob.class_id) else None
+
+    def _vote(self, track, class_id, score, t):
+        """Decay the class histogram to t, add one vote, then report its argmax with margin.
+
+        The first class to confirm no longer owns the object: a red pole first seen as a
+        red_buoy (11-28) turns red_pole_buoy once its votes lead by class_vote.margin.
+        """
+        cfg = self.cfg['class_vote']
+        decay = math.exp(-max(t - track.vote_t, 0.0) / cfg['tau_s'])
+        track.votes = {c: v * decay for c, v in track.votes.items()}
+        track.votes[class_id] = track.votes.get(class_id, 0.0) + float(score)
+        track.vote_t = t
+        best = max(track.votes, key=track.votes.get)
+        if best != track.class_id and self.group(best) == track.group and \
+                track.votes[best] >= cfg['margin'] * track.votes.get(track.class_id, 0.0):
+            track.class_id = best
+            self.reclassed += 1
+
+    def _fold_owned(self, t):
+        """Fold a candidate standing on a confirmed track's lidar returns into that track.
+
+        The lidar says they are one object: the candidate's class votes join the owner's
+        (which may change its class), and the candidate goes.
+        """
+        keep, live = [], {id(track) for track in self.all}
+        for track in self.all:
+            owner = track.owner
+            if track.confirmed or owner is None or id(owner) not in live or \
+                    owner.group != track.group:
+                keep.append(track)
+                continue
+            for class_id, votes in track.votes.items():
+                self._vote(owner, class_id, votes * math.exp(
+                    -max(t - track.vote_t, 0.0) / self.cfg['class_vote']['tau_s']), t)
+            self.lidar_counts['folded'] += 1
+        self.all = keep
+
     def _lidar_check(self, track, ob):
         if self.support is None:
             return
-        covered, supported, owned = self._support_of.get(id(ob), (False, False, False))
+        covered, supported, owner = self._support_of.get(id(ob), (False, False, None))
         track.lidar_checks += covered
         track.lidar_hits += supported
-        self.lidar_counts['owned'] += owned
+        if owner is not None and owner is not track:
+            self.lidar_counts['owned'] += 1
+            track.owner = owner
 
     def _lidar_allows(self, track):
         """Whether a candidate with enough camera hits may confirm; flags how it did."""

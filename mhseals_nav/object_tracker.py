@@ -295,6 +295,7 @@ class ObjectTracker(Node):
         assoc = self.filter.assoc
         values['id_assoc_share'] = f"{assoc['id'] / max(assoc['id'] + assoc['gate'], 1):.2f}"
         values['merged'] = self.filter.merged
+        values['reclassed'] = self.filter.reclassed
         values.update({f'lidar_{k}': v for k, v in self.filter.lidar_counts.items()})
         values.update({f'yaw_rate_{k}': v for k, v in self.filter.yaw_rate_from.items()})
         host = gethostname()
