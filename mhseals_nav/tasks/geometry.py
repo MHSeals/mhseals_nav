@@ -110,8 +110,10 @@ def through(gate, before=1.5, *, after, centre=False):
 
 
 def aligned(gate, pose, rad, lateral):
-    """Tell whether ``pose`` already comes at ``gate`` lined up: before its line, within
-    ``lateral`` m of its normal and facing within ``rad`` of it (no pre-gate needed)."""
+    """Tell whether ``pose`` already comes at ``gate`` lined up (no pre-gate needed).
+
+    Before its line, within ``lateral`` m of its normal and facing within ``rad`` of it.
+    """
     x, y, yaw = gate
     dx, dy = pose[0] - x, pose[1] - y
     return (dx * math.cos(yaw) + dy * math.sin(yaw) < 0

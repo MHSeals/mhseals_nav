@@ -214,9 +214,9 @@ class Driver(Leaf):
         """After a BackUp that did not move the boat, start a timed raw nudge (True: started).
 
         Nav2's behaviours refuse to move a footprint already over an obstacle's lethal
-        cells (COLLISION_AHEAD at once). The nudge goes straight back, or to either side,
-        whichever opens the most room from the tracked objects over ``nudge_m``, and only
-        one that opens room at every step of the way; none does, no nudge.
+        cells (COLLISION_AHEAD at once). The nudge goes straight back when that opens room
+        from the tracked objects at every step of ``nudge_m``; only otherwise to the side
+        that does so most (the lake preset's sideways limit is small); none: no nudge.
         """
         cfg, pose = self.limits.get('unstick') or {}, self.board.pose
         start = getattr(backing, 'start', None)
@@ -234,6 +234,8 @@ class Driver(Leaf):
             if all(b > a for a, b in zip([here] + steps, steps)) and (
                     best is None or steps[-1] > best[0]):
                 best = (steps[-1], name, bx, by)
+                if name == 'back':  # straight back whenever the rear is clear: the
+                    break           # smoother passes a reverse, a sideways crawl barely
         if best is None:
             self.decide('unstick', 'no room to nudge away from the obstacle')
             return False
@@ -244,8 +246,8 @@ class Driver(Leaf):
         self.decide('unstick', f'BackUp did not move it: nudging {name}')
         return True
 
+    def nudge_step(self):
         """Nudge on until nudge_m moved, nudge_s gone or the room shrinks (True: on)."""
-        """Keep nudging until ``nudge_m`` moved, ``nudge_s`` gone or the room shrinks (True: on)."""
         cfg, n, pose = self.limits['unstick'], self.nudging, self.board.pose
         if (pose is None or self.board.now >= n['until']
                 or math.dist(pose[:2], n['from'][:2]) >= cfg['nudge_m']

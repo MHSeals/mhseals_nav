@@ -1115,5 +1115,5 @@ def test_a_boat_its_backup_cannot_move_is_nudged_clear_and_drives_on():
     outcome, _ = world.run(240.0)
     decisions = [d['reason'] for e, d in world.events if e == 'decision']
     assert outcome in ('RUNNING', 'SUCCESS'), decisions[-6:]
-    assert any(r.startswith('BackUp did not move it: nudging') for r in decisions)
+    assert 'BackUp did not move it: nudging back' in decisions  # the rear is clear
     assert 0.0 < world.nudged and math.dist(world.pose[:2], (0.0, 0.0)) > 5.0
