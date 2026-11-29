@@ -557,3 +557,28 @@ def test_without_lidar_coverage_a_candidate_confirms_as_before_and_is_flagged():
     for g in (f, far):
         (track,) = g.tracks
         assert track.lidar == LIDAR_UNCOVERED and g.lidar_counts['uncovered'] == 1
+
+
+def test_lidar_refinement_puts_the_track_on_the_returns_and_collapses_depth_scatter():
+    """11-28: the ZED put the ball 1.5 m short with metres of scatter; the lidar had it.
+
+    With refine the supported observations take the returns' range, so one track sits on
+    the lidar ball; without it the track keeps the camera's short depth.
+    """
+    rng = np.random.default_rng(3)
+
+    def track_ball(refine):
+        cfg = copy.deepcopy(CFG)
+        cfg['lidar_support']['refine'] = refine
+        f = TrackFilter(cfg)
+        for k in range(int(6.0 * RATE)):
+            t = (k + 1) / RATE
+            f.support.add(t - 0.05, (0.0, 0.0, 0.0), lake_cloud(t))
+            depth = 8.0 * rng.uniform(0.55, 0.95)          # the ZED's short, scattered range
+            f.step(frame(t, [ob('green_buoy', *polar(depth, 0.0)[:2])]), t, fixed_pose)
+        return f
+
+    refined, raw = track_ball(True), track_ball(False)
+    (track,) = refined.tracks
+    assert abs(math.hypot(*track.x[:2]) - 8.0) < 0.15 and refined.lidar_counts['refined'] > 0
+    assert all(math.hypot(*tr.x[:2]) < 7.6 for tr in raw.tracks)

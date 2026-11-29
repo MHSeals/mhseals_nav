@@ -422,6 +422,7 @@ class GateRun(Driver):
         super().initialise()
         self.cleared, self.planned, self.failures, self.past = [], [], 0, 0.0
         self.searched, self.looks, self.last, self.approached = 0.0, None, None, set()
+        self.marks = []
 
     def visible_gates(self):
         reds = self.labelled(self.red)
@@ -436,7 +437,10 @@ class GateRun(Driver):
         done = [g for key in self.exclude if self.board.exists(key)
                 for g in self.board.get(key) or []]
         gates = geometry.unclaimed(gates, done, self.exclude_radius)
-        marks = self.labelled(self.toward) if self.toward else []
+        # The mark last seen stays the way through: once it drops out of view (behind the
+        # boat, past the gate) the gate must not flip to face away from the boat.
+        marks = (self.labelled(self.toward) or self.marks) if self.toward else []
+        self.marks = marks
         if marks:  # crossed toward the mark, whichever side the boat comes from
             gates = [g if math.cos(g[2] - geometry.heading(g, min(
                 marks, key=lambda m: math.dist(m, g[:2])))) >= 0 else

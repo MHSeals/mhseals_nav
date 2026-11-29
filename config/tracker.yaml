@@ -44,8 +44,8 @@
     # returns. Clouds count within max_age_s of the frame; z_band is height in the tracking
     # frame (base_link at 0). A candidate the lidar never covers (no cloud, out of range)
     # confirms as before, counted lidar_uncovered in /perception/status. 11-28 capture
-    # points_174248: the 6 yellows were supported on 0-1% of frames, the ball 42%, the poles
-    # 40-71%.
+    # points_174248 (its tracks replayed as observations): every yellow held, the ball and the
+    # poles confirmed on 8-10 of 10 checks; at min_fraction 0.25 one yellow confirmed on 3.
     lidar_support:
       enabled: true
       topic: /points
@@ -61,8 +61,15 @@
       flank_ratio: 1.0
       min_points: 3
       thin: {match: ['*_pole_buoy'], min_points: 2}   # a pole returns fewer points
-      min_fraction: 0.25
+      min_fraction: 0.5
       min_checks: 10
+      # refine: a supported observation's position is the nearest compact group (cluster_m in
+      # range) of its supporting returns, with sigma_m for the lidar in place of the ZED's
+      # depth: the track sits where the lidar says, and depth scatter stops starting duplicates.
+      # The returns are the near surface: the position sits up to a radius short of the centre.
+      refine: true
+      cluster_m: 0.5
+      sigma_m: 0.10
     meas:
       min_sigma_m: 0.10
       range_frac: 0.03

@@ -117,7 +117,8 @@ class TrackFilter:
         self._groups = {}
         support = self.cfg.get('lidar_support') or {}
         self.support = LidarSupport(support) if support.get('enabled') else None
-        self.lidar_counts = {'supported': 0, 'uncovered': 0, 'held': 0}
+        self.lidar_counts = {'supported': 0, 'uncovered': 0, 'held': 0, 'refined': 0}
+        self._support_of = {}       # id(observation) -> (covered, supported), this frame
 
     @property
     def tracks(self):
@@ -243,6 +244,7 @@ class TrackFilter:
     def step(self, obs, now, pose_at):
         """Fold one ObservationArray in; returns False when it was dropped or TF missing."""
         self.heading_samples = []
+        self._support_of = {}
         t = stamp_of(obs.header)
         if t <= self.last_stamp:
             return False
@@ -289,7 +291,7 @@ class TrackFilter:
 
         rate, accel = self._lag_rates(t, yaw_rate)
         self.lag_speed = meas['lag_sigma_s'] * accel
-        rows = [(ob, *self._measurement(ob, R, p, p, v_cam, rate))
+        rows = [self._lidar_located(t, ob, *self._measurement(ob, R, p, p, v_cam, rate), rate)
                 for ob in obs.observations]
         live = list(self.all)
         matched_obs, matched_tracks, pairs = set(), set(), []
@@ -419,7 +421,7 @@ class TrackFilter:
         if not track.confirmed:
             cand = self.cfg['candidate']
             track.hit_times = [h for h in track.hit_times if t - h <= cand['time']] + [t]
-            self._lidar_check(track, z, t)
+            self._lidar_check(track, ob)
             if len(track.hit_times) >= cand['hits'] and self._lidar_allows(track):
                 track.confirmed = True
                 track.hit_times = []
@@ -498,16 +500,46 @@ class TrackFilter:
             size=np.array([ob.size.x, ob.size.y, ob.size.z]), backend=backend,
             backend_id=ob.backend_id, hits=1, hit_times=[t])
         self.next_id += 1
-        self._lidar_check(track, z, t)
+        self._lidar_check(track, ob)
         track.confirmed = self.cfg['candidate']['hits'] <= 1 and self._lidar_allows(track)
         self.all.append(track)
 
-    def _lidar_check(self, track, z, t):
+    def _lidar_located(self, t, ob, z, Rz, velocity, yaw_rate):
+        """The measurement row, with the lidar's position where its returns support it.
+
+        Support (covered, supported) is kept per observation for the candidate gate. With
+        lidar_support.refine, a supported observation takes the supporting returns' centroid
+        and an isotropic sigma_m (plus the frame's pose and heading terms, which the lidar
+        shares) in place of the ZED's depth and its depth_k term.
+        """
+        self._support_of[id(ob)] = (False, False)
+        if self.support is None:
+            return ob, z, Rz, velocity
+        radius = self.cfg.get('radius', {})
+        covered, _, supported, centroid = self.support.locate(
+            t, ob.class_id, z[:2], radius.get(ob.class_id, radius.get('default', 0.0)))
+        self._support_of[id(ob)] = (covered, supported)
+        cfg = self.support.cfg
+        if not (supported and cfg.get('refine')):
+            return ob, z, Rz, velocity
+        meas = self.cfg['meas']
+        z = np.array(z, dtype=float)
+        origin = self.support.clouds[-1][1]
+        z[:2] = centroid
+        offset = centroid - origin
+        rho = max(float(np.hypot(*offset)), 1e-3)
+        n = np.array([-offset[1], offset[0]]) / rho
+        tangential = (rho * math.radians(meas['heading_sigma_deg'])) ** 2 + \
+            (rho * meas['lag_sigma_s'] * abs(yaw_rate or 0.0)) ** 2
+        Rz = np.eye(2) * (cfg['sigma_m'] ** 2 + meas['pose_sigma_m'] ** 2) + \
+            tangential * np.outer(n, n)
+        self.lidar_counts['refined'] += 1
+        return ob, z, Rz, velocity
+
+    def _lidar_check(self, track, ob):
         if self.support is None:
             return
-        radius = self.cfg.get('radius', {})
-        covered, _, supported = self.support.check(
-            t, track.class_id, z[:2], radius.get(track.class_id, radius.get('default', 0.0)))
+        covered, supported = self._support_of.get(id(ob), (False, False))
         track.lidar_checks += covered
         track.lidar_hits += supported
 

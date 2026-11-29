@@ -39,14 +39,23 @@ class LidarSupport:
 
     def check(self, t, class_id, xy, radius=0.0):
         """Return (covered, points, supported) for an object at ``xy`` seen at time ``t``."""
+        return self.locate(t, class_id, xy, radius)[:3]
+
+    def locate(self, t, class_id, xy, radius=0.0):
+        """As ``check``, plus the supporting returns' centroid (tracking frame) or None.
+
+        The centroid is that of the nearest compact group of returns in the gate (within
+        cluster_m in range of the nearest), so a second object behind on the same bearing
+        does not pull it: the lidar's range replaces the camera's depth.
+        """
         cfg = self.cfg
         near = [c for c in self.clouds if abs(c[0] - t) <= cfg['max_age_s']]
         if not near:
-            return False, 0, False
+            return False, 0, False, None
         origin = near[-1][1]
         rng = float(math.hypot(*(np.asarray(xy[:2], dtype=float) - origin)))
         if not cfg['min_range_m'] <= rng <= cfg['max_range_m']:
-            return False, 0, False
+            return False, 0, False, None
         bearing = math.atan2(xy[1] - origin[1], xy[0] - origin[0])
         half = math.radians(cfg['bearing_deg']) + math.atan2(radius, max(rng, 1e-3))
         lo, hi = cfg['range_ratio']
@@ -62,6 +71,12 @@ class LidarSupport:
             # A buoy is a compact return with open water beside it at its range; a shore or
             # a wall at that range fills the flanks as densely as the gate.
             if count >= need and beside <= cfg['flank_ratio'] * count:
-                return True, count, True
+                return True, count, True, self._centroid(origin, rho, theta, band & (off <= half))
             best = max(best, count)
-        return True, best, False
+        return True, best, False, None
+
+    def _centroid(self, origin, rho, theta, gate):
+        r, b = rho[gate], theta[gate]
+        group = r <= r.min() + self.cfg['cluster_m']
+        r, b = r[group], b[group]
+        return origin + np.array([np.mean(r * np.cos(b)), np.mean(r * np.sin(b))])

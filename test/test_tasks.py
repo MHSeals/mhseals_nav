@@ -1461,3 +1461,25 @@ def test_a_tight_chicane_keeps_its_pre_gates_clear_of_the_last_gates_buoys():
     pres = [p for p in route if p not in gates and all(
         p[:2] != pytest.approx(geometry.forward(g, EXIT)[:2]) for g in gates)]
     assert all(math.dist(p[:2], b) >= passing['clear_m'] for p in pres for b in buoys)
+
+
+def test_a_speed_gate_keeps_facing_its_mark_once_the_mark_is_out_of_view():
+    """Sim T1 seed 2 (1.3.12): the boat viewed the mark past the gate, the mark dropped out
+    of view, and the gate flipped to face away from the boat: it was crossed away from the
+    mark and the lap searched 40 m the wrong way. The mark last seen keeps the way through.
+    """
+    from mhseals_nav.tasks.behaviours import GateRun
+    py_trees.blackboard.Blackboard.clear()
+    run = GateRun('gate', 'speed_gate', 'red_buoy', 'green_buoy', exit_after=EXIT, gates=1,
+                  toward='yellow_buoy')
+    run.setup()
+    run.initialise()
+    client = py_trees.blackboard.Client(name='test')
+    for key in ('objects', 'pose'):
+        client.register_key(key=key, access=py_trees.common.Access.WRITE)
+    gate_markers = [('red_buoy', 10.0, 1.0), ('green_buoy', 10.0, -1.0)]
+    client.pose = (20.0, 0.0, math.pi)  # past the gate, on the mark's side, facing back
+    client.objects = gate_markers + [('yellow_buoy', 25.0, 0.0)]
+    assert abs(run.visible_gates()[0][2]) < 1e-9  # toward the mark (+x)
+    client.objects = gate_markers  # the mark out of view
+    assert abs(run.visible_gates()[0][2]) < 1e-9

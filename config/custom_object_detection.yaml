@@ -6,8 +6,11 @@
       custom_onnx_input_size: 640
       # custom_onnx_file: config/epoch60.onnx in this package's share, set by perception.launch.py
       custom_class_count: 13
-      # confidence_threshold 30 on every class since 11-28 (20): at 20 the lake's low-score
-      # class flips became tracks; 45 dropped the real green ball (0.36 mean live at sunset).
+      # confidence_threshold 30 since 11-28 (20): at 20 the lake's low-score class flips became
+      # tracks; 45 dropped the real green ball (0.36 mean live at sunset). yellow_buoy,
+      # yellow_target_boat and blue_buoy 55: the 11-28 sunset ghosts (glow on the water and the
+      # shore, sky reflection) were these classes, scoring 0.21-0.78. A stopgap until the
+      # tracker's lidar-support gate (89e98cc), not yet verified on the boat, is.
 
       class_000:
         label: 'black_buoy'
@@ -97,7 +100,7 @@
         label: 'blue_buoy'
         model_class_id: 4
         enabled: true
-        confidence_threshold: 30.0
+        confidence_threshold: 55.0
         is_grounded: true
         is_static: false
         tracking_timeout: -1.0
@@ -244,7 +247,7 @@
         label: 'yellow_buoy'
         model_class_id: 11
         enabled: true
-        confidence_threshold: 30.0
+        confidence_threshold: 55.0
         is_grounded: true
         is_static: false
         tracking_timeout: -1.0
@@ -265,7 +268,7 @@
         label: 'yellow_target_boat'
         model_class_id: 12
         enabled: true
-        confidence_threshold: 30.0
+        confidence_threshold: 55.0
         is_grounded: true
         is_static: false
         tracking_timeout: -1.0
