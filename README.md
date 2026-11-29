@@ -2,7 +2,7 @@
 
 The boat's bringup: localization (MAVROS and the EKFs), perception (camera and lidar objects), Nav2, the
 RoboBoat task trees and RTK corrections. It runs the same against the real boat and the
-[crane_ml](https://github.com/1unarzDev/crane_ml) simulator; the thrusters are
+[CRANE](https://github.com/1unarzDev/crane_sim) simulator; the thrusters are
 [mhseals_hardware](https://github.com/MHSeals/mhseals_hardware).
 
 ```bash
