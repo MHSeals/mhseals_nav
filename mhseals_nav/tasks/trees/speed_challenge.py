@@ -87,7 +87,8 @@ def build(params):
         Report('report start', 'speed_started'),
         # The mark lies straight on past the gate: drive on, and search if it is not there.
         Selector('find the mark', memory=True, children=[
-            Search('drive on to the mark', (mark,), params['search_distance']),
+            Search('drive on to the mark', (mark,), params['search_distance'],
+                   along='speed_gate'),
             look_for('search for the mark', (mark,), params)]),
         # 2026: the indicator between the gate and the mark sets the way round; it is
         # read now, with the gate and the mark known, just before the lap is planned.

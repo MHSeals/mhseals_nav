@@ -590,13 +590,17 @@ class GateRun(Driver):
 
 
 class Search(Driver):
-    """Drive ahead up to ``distance`` metres in one leg until any of ``labels`` is tracked."""
+    """Drive ahead up to ``distance`` metres in one leg until any of ``labels`` is tracked.
+
+    Ahead is the boat's heading, or with ``along`` (a key of gates) the way through the
+    last of them: a slow-turning boat may cross a gate still yawed well off it.
+    """
 
     phase = 'search'
 
-    def __init__(self, name, labels, distance, trust=None):
-        super().__init__(name)
-        self.labels, self.distance, self.trust = tuple(labels), distance, trust
+    def __init__(self, name, labels, distance, trust=None, along=None):
+        super().__init__(name, reads=(along,) if along else ())
+        self.labels, self.distance, self.trust, self.along = tuple(labels), distance, trust, along
 
     def update(self):
         if self.labelled(*self.labels, trust=self.trust):
@@ -606,7 +610,10 @@ class Search(Driver):
             return Status.RUNNING
         if state is None:
             self.decide('search', f'none of {self.labels[0]}..: driving ahead')
-            self.drive([geometry.forward(self.board.pose, self.distance)],
+            gates = (self.board.get(self.along) if self.along
+                     and self.board.exists(self.along) else None)
+            ahead = (*self.board.pose[:2], gates[-1][2]) if gates else self.board.pose
+            self.drive([geometry.forward(ahead, self.distance)],
                        why=f'look ahead for {self.labels[0]}')
             return Status.RUNNING
         self.feedback_message = f'none of {self.labels} within {self.distance} m'

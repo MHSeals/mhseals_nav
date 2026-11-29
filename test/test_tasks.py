@@ -1483,3 +1483,24 @@ def test_a_speed_gate_keeps_facing_its_mark_once_the_mark_is_out_of_view():
     assert abs(run.visible_gates()[0][2]) < 1e-9  # toward the mark (+x)
     client.objects = gate_markers  # the mark out of view
     assert abs(run.visible_gates()[0][2]) < 1e-9
+
+
+def test_after_its_gate_the_speed_run_drives_on_through_it_not_where_the_boat_faces():
+    """Sim T1 seed 3 (1.3.12): the gate was crossed with the boat yawed 160 deg off it, and
+    the search for the mark drove 30 m the wrong way. It drives along the gate instead."""
+    from types import SimpleNamespace
+    from mhseals_nav.tasks.behaviours import Search
+    py_trees.blackboard.Blackboard.clear()
+    sent = []
+    leaf = Search('drive on', ('yellow_buoy',), 30.0, along='speed_gate')
+    leaf.setup(navigator=SimpleNamespace(send=lambda route, **k: sent.append(route) or
+                                         SimpleNamespace(done=False, cancel=lambda: None)),
+               report=lambda *a, **k: None)
+    client = py_trees.blackboard.Client(name='test')
+    for key in ('objects', 'pose', 'now', 'speed_gate'):
+        client.register_key(key=key, access=py_trees.common.Access.WRITE)
+    client.objects, client.pose, client.now = [], (0.0, 0.0, math.pi), 0.0
+    client.speed_gate = [(0.0, 0.0, 0.0)]  # through the gate is +x; the boat faces -x
+    leaf.initialise()
+    leaf.update()
+    assert sent and sent[0][-1][0] > 20.0
