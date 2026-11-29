@@ -580,5 +580,34 @@ def test_lidar_refinement_puts_the_track_on_the_returns_and_collapses_depth_scat
 
     refined, raw = track_ball(True), track_ball(False)
     (track,) = refined.tracks
-    assert abs(math.hypot(*track.x[:2]) - 8.0) < 0.15 and refined.lidar_counts['refined'] > 0
+    centre = 8.0 + CFG['radius']['green_buoy']           # the returns are its near surface
+    assert abs(math.hypot(*track.x[:2]) - centre) < 0.1 and refined.lidar_counts['refined'] > 0
     assert all(math.hypot(*tr.x[:2]) < 7.6 for tr in raw.tracks)
+
+
+def test_water_specks_and_an_owned_object_do_not_support_a_camera_ghost():
+    """11-28: a camera green_pole ghost sat over water specks (z -0.08, intensity ~2, one
+    scan in many) and on the bearing of the ball, which a track already stood on.
+
+    The ball (intensity 12, every scan) confirms; the ghost over the specks and a second class
+    on the ball's returns stay candidates.
+    """
+    f = TrackFilter(CFG)
+    rng = np.random.default_rng(5)
+    t = 0.0
+    for k in range(int(5.0 * RATE)):
+        t = (k + 1) / RATE
+        ball = [polar(8.0 + d, a) for d, a in ((0, -0.4), (0.05, 0), (0, 0.4), (0.1, 0.2))]
+        specks = [polar(6.0 + rng.normal(0, 0.3), 30 + rng.normal(0, 3), -0.08)
+                  for _ in range(4 if k % 7 == 0 else 0)]      # loud, but rare and wet
+        points = np.array(ball + specks)
+        intensity = np.array([12.0] * len(ball) + [2.0] * len(specks))
+        f.support.add(t - 0.05, (0.0, 0.0, 0.0), points, intensity)
+        scene = [ob('green_buoy', *polar(6.0, 0.0)[:2]),
+                 ob('green_pole_buoy', *polar(4.5, 30)[:2])]
+        if t > 2.0:                     # the ball is tracked: a flip onto its returns
+            scene.append(ob('yellow_buoy', *polar(5.5, 0.5)[:2]))
+        f.step(frame(t, scene), t, fixed_pose)
+    assert {tr.class_id for tr in f.tracks} == {'green_buoy'}
+    assert {tr.class_id for tr in f.all if not tr.confirmed} == {'green_pole_buoy', 'yellow_buoy'}
+    assert f.lidar_counts['owned'] > 0

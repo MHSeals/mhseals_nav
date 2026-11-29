@@ -49,11 +49,22 @@
     lidar_support:
       enabled: true
       topic: /points
-      z_band: [-0.10, 3.0]
+      # Support only (the costmap marks every return): a return counts above z_band's floor
+      # (base_link height; waterline margin) with intensity >= min_intensity, and min_scans of
+      # the scans within max_age_s must each hold min_points on the bearing. 11-28: the water
+      # and wake specks under a camera green_pole ghost sat at z -0.08, intensity ~2, in 23
+      # scattered scans of 606; the ball (z 0.08, intensity 12) and the poles (intensity 7-8)
+      # returned in 67-262 consecutive scans.
+      z_band: [-0.05, 3.0]
+      min_intensity: 3.0
+      min_scans: 2
+      # A candidate's support does not count where the returns' centroid is within owned_m of
+      # a confirmed track: a second class on an object already tracked (counted lidar_owned).
+      owned_m: 1.0
       min_range_m: 1.0
       max_range_m: 15.0
       buffer_s: 0.5
-      max_age_s: 0.15
+      max_age_s: 0.25
       bearing_deg: 3.0
       range_ratio: [1.0, 1.8]
       range_margin_m: 0.0
@@ -66,7 +77,8 @@
       # refine: a supported observation's position is the nearest compact group (cluster_m in
       # range) of its supporting returns, with sigma_m for the lidar in place of the ZED's
       # depth: the track sits where the lidar says, and depth scatter stops starting duplicates.
-      # The returns are the near surface: the position sits up to a radius short of the centre.
+      # The returns are the near surface: the position is pushed out by the class radius
+      # (classes.yaml) along the bearing to the centre.
       refine: true
       cluster_m: 0.5
       sigma_m: 0.10

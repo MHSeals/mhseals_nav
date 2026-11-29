@@ -148,10 +148,15 @@ class ObjectTracker(Node):
         rows = np.frombuffer(bytes(msg.data), dtype=np.uint8,
                              count=count * msg.point_step).reshape(count, msg.point_step)
         order = '>f4' if msg.is_bigendian else '<f4'
-        xyz = np.stack([rows[:, names[k].offset:names[k].offset + 4].copy().view(order)[:, 0]
-                        for k in 'xyz'], axis=1)
-        xyz = xyz[np.isfinite(xyz).all(axis=1)]
-        self.filter.support.add(stamp_of(msg.header), p, xyz @ R.T + p)
+        def column(name):
+            off = names[name].offset
+            return rows[:, off:off + 4].copy().view(order)[:, 0]
+        xyz = np.stack([column(k) for k in 'xyz'], axis=1)
+        intensity = column('intensity') if 'intensity' in names and \
+            names['intensity'].datatype == 7 else None
+        finite = np.isfinite(xyz).all(axis=1)
+        self.filter.support.add(stamp_of(msg.header), p, xyz[finite] @ R.T + p,
+                                None if intensity is None else intensity[finite])
 
     def on_observations(self, msg):
         self.backend = msg.backend or self.backend

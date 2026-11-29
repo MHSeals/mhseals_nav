@@ -18,14 +18,21 @@ class LidarSupport:
         self.cfg = cfg
         self.clouds = deque()       # (t, origin xy, point ranges, point bearings)
 
-    def add(self, t, origin, points):
-        """Keep one cloud: ``points`` (N, 3) and the sensor ``origin`` in the tracking frame."""
+    def add(self, t, origin, points, intensity=None):
+        """Keep one cloud: ``points`` (N, 3) and the sensor ``origin`` in the tracking frame.
+
+        Support only (the costmap takes every return): a return counts when it is within
+        z_band (its floor above the waterline) and, given ``intensity``, at least
+        min_intensity: 11-28 water and wake returns sat at z -0.08 with intensity ~2.
+        """
         cfg = self.cfg
         points = np.asarray(points, dtype=float).reshape(-1, 3)
         low, high = cfg['z_band']
         d = points[:, :2] - np.asarray(origin[:2], dtype=float)
         rho = np.hypot(d[:, 0], d[:, 1])
         keep = (points[:, 2] >= low) & (points[:, 2] <= high) & (rho <= cfg['max_range_m'] * 2)
+        if intensity is not None:
+            keep &= np.asarray(intensity, dtype=float).reshape(-1) >= cfg['min_intensity']
         self.clouds.append((t, np.asarray(origin[:2], dtype=float), rho[keep],
                             np.arctan2(d[keep, 1], d[keep, 0])))
         while self.clouds and self.clouds[0][0] < t - cfg['buffer_s']:
@@ -61,8 +68,10 @@ class LidarSupport:
         lo, hi = cfg['range_ratio']
         r_lo, r_hi = rng * lo - cfg['range_margin_m'], rng * hi + cfg['range_margin_m']
         flank = half + math.radians(cfg['flank_deg'])
-        need, best = self.min_points(class_id), 0
-        # Per scan, not summed over the scans in max_age_s: min_points is a scan's density.
+        need, best, scans, centroid = self.min_points(class_id), 0, 0, None
+        # Per scan, not summed over the scans in max_age_s: min_points is a scan's density,
+        # and min_scans of the recent scans must each hold it on this bearing (an object
+        # returns scan after scan; a water or wake return is one scan's speck).
         for _, _, rho, theta in near:
             off = np.abs((theta - bearing + math.pi) % (2 * math.pi) - math.pi)
             band = (rho >= r_lo) & (rho <= r_hi)
@@ -71,8 +80,11 @@ class LidarSupport:
             # A buoy is a compact return with open water beside it at its range; a shore or
             # a wall at that range fills the flanks as densely as the gate.
             if count >= need and beside <= cfg['flank_ratio'] * count:
-                return True, count, True, self._centroid(origin, rho, theta, band & (off <= half))
+                scans += 1
+                centroid = self._centroid(origin, rho, theta, band & (off <= half))
             best = max(best, count)
+        if scans >= cfg['min_scans']:
+            return True, best, True, centroid
         return True, best, False, None
 
     def _centroid(self, origin, rho, theta, gate):

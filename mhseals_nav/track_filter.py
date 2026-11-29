@@ -117,7 +117,8 @@ class TrackFilter:
         self._groups = {}
         support = self.cfg.get('lidar_support') or {}
         self.support = LidarSupport(support) if support.get('enabled') else None
-        self.lidar_counts = {'supported': 0, 'uncovered': 0, 'held': 0, 'refined': 0}
+        self.lidar_counts = {'supported': 0, 'uncovered': 0, 'held': 0, 'refined': 0,
+                             'owned': 0}
         self._support_of = {}       # id(observation) -> (covered, supported), this frame
 
     @property
@@ -508,26 +509,36 @@ class TrackFilter:
         """The measurement row, with the lidar's position where its returns support it.
 
         Support (covered, supported) is kept per observation for the candidate gate. With
-        lidar_support.refine, a supported observation takes the supporting returns' centroid
-        and an isotropic sigma_m (plus the frame's pose and heading terms, which the lidar
-        shares) in place of the ZED's depth and its depth_k term.
+        lidar_support.refine, a supported observation takes the supporting returns' centroid,
+        pushed out along the bearing by the class radius, and an isotropic sigma_m (plus the
+        frame's pose and heading terms, which the lidar shares) in place of the ZED's depth
+        and its depth_k term.
         """
-        self._support_of[id(ob)] = (False, False)
+        self._support_of[id(ob)] = (False, False, False)
         if self.support is None:
             return ob, z, Rz, velocity
-        radius = self.cfg.get('radius', {})
-        covered, _, supported, centroid = self.support.locate(
-            t, ob.class_id, z[:2], radius.get(ob.class_id, radius.get('default', 0.0)))
-        self._support_of[id(ob)] = (covered, supported)
+        radii = self.cfg.get('radius', {})
+        radius = radii.get(ob.class_id, radii.get('default', 0.0))
+        covered, _, supported, centroid = self.support.locate(t, ob.class_id, z[:2], radius)
+        if supported and any(
+                tr.confirmed and math.hypot(*(tr.x[:2] - centroid)) <= self.support.cfg['owned_m']
+                for tr in self.all):
+            # Returns a confirmed track already stands on: a second class on the same object
+            # (11-28: a camera green_pole on the bearing of the ball and the red pole).
+            self._support_of[id(ob)] = (covered, False, True)
+        else:
+            self._support_of[id(ob)] = (covered, supported, False)
         cfg = self.support.cfg
         if not (supported and cfg.get('refine')):
             return ob, z, Rz, velocity
         meas = self.cfg['meas']
         z = np.array(z, dtype=float)
         origin = self.support.clouds[-1][1]
-        z[:2] = centroid
         offset = centroid - origin
         rho = max(float(np.hypot(*offset)), 1e-3)
+        # The returns are the near surface: the centre is a class radius further out.
+        z[:2] = centroid + radius * offset / rho
+        offset, rho = z[:2] - origin, rho + radius
         n = np.array([-offset[1], offset[0]]) / rho
         tangential = (rho * math.radians(meas['heading_sigma_deg'])) ** 2 + \
             (rho * meas['lag_sigma_s'] * abs(yaw_rate or 0.0)) ** 2
@@ -539,9 +550,10 @@ class TrackFilter:
     def _lidar_check(self, track, ob):
         if self.support is None:
             return
-        covered, supported = self._support_of.get(id(ob), (False, False))
+        covered, supported, owned = self._support_of.get(id(ob), (False, False, False))
         track.lidar_checks += covered
         track.lidar_hits += supported
+        self.lidar_counts['owned'] += owned
 
     def _lidar_allows(self, track):
         """Whether a candidate with enough camera hits may confirm; flags how it did."""
