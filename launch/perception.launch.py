@@ -19,12 +19,12 @@ from launch import LaunchDescription
 from launch.actions import (DeclareLaunchArgument, GroupAction, IncludeLaunchDescription,
                             OpaqueFunction, SetEnvironmentVariable)
 from launch.launch_description_sources import PythonLaunchDescriptionSource
-from launch.substitutions import LaunchConfiguration
+from launch.substitutions import EnvironmentVariable, LaunchConfiguration
 from launch_ros.actions import Node
 from launch_ros.substitutions import FindPackageShare
 
 from mhseals_nav.camera_configuration import resolve_camera
-from mhseals_nav.layers import boolean, config_path
+from mhseals_nav.layers import SIM_ENV, boolean, config_path
 from mhseals_nav.lidar_configuration import resolve_lidar
 from mhseals_nav.yaml_params import footprint, hull, params_file
 
@@ -40,7 +40,8 @@ FASTDDS_NS = 'http://www.eprosima.com/XMLSchemas/fastRTPS_Profiles'
 ARGUMENTS = [
     ('camera', 'zed', 'Camera: zed, sim or none'),
     ('lidar', 'velodyne', 'Lidar: velodyne, sim or none'),
-    ('sim', 'false', 'Use the simulator clock'),
+    ('sim', EnvironmentVariable(SIM_ENV, default_value='false'),
+     f'Use the simulator clock; default ${SIM_ENV}, else false'),
     ('camera_name', 'front', 'ZED namespace; topics are /<camera_name>/zed_node/*'),
     ('camera_model', 'zed2i', 'ZED model'),
     ('mapping', 'false', 'Also relay the raw RGB and depth images for RTAB-Map'),

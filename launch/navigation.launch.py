@@ -13,11 +13,11 @@ import tempfile
 
 from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument, OpaqueFunction
-from launch.substitutions import LaunchConfiguration, PathJoinSubstitution
+from launch.substitutions import EnvironmentVariable, LaunchConfiguration, PathJoinSubstitution
 from launch_ros.actions import Node
 import yaml
 
-from mhseals_nav.layers import package_path
+from mhseals_nav.layers import SIM_ENV, package_path
 
 
 def mapping_node(context, sim):
@@ -87,7 +87,9 @@ def generate_launch_description():
     return LaunchDescription([
         DeclareLaunchArgument('params_file', default_value=PathJoinSubstitution(
             [share, 'config', 'nav2_params.yaml'])),
-        DeclareLaunchArgument('sim', default_value='false', description='Use the simulator clock'),
+        DeclareLaunchArgument('sim',
+                              default_value=EnvironmentVariable(SIM_ENV, default_value='false'),
+                              description=f'Use the simulator clock; default ${SIM_ENV}, else false'),
         DeclareLaunchArgument('nav2', default_value='true', description='Start Nav2 (it commands motion)'),
         DeclareLaunchArgument('mapping', default_value='false', description='Start RTAB-Map mapping'),
         DeclareLaunchArgument('camera_name', default_value='front',

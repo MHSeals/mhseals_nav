@@ -12,11 +12,11 @@ import os
 
 from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument, OpaqueFunction, TimerAction
-from launch.substitutions import LaunchConfiguration
+from launch.substitutions import EnvironmentVariable, LaunchConfiguration
 from launch_ros.actions import Node
 
 from mhseals_nav import endpoint_configuration, mavros_configuration, odometry_configuration
-from mhseals_nav.layers import boolean, config_path, package_path
+from mhseals_nav.layers import SIM_ENV, boolean, config_path, package_path
 from mhseals_nav.localization_configuration import compile_localization
 from mhseals_nav.robot_geometry import description_xml
 
@@ -28,7 +28,8 @@ def arguments():
     config = str(config_path())
     found = [
         ('source', 'fcu', 'What feeds the EKFs: fcu (MAVROS) or none (a simulator, or MAVROS already up)'),
-        ('sim', 'false', 'Use the simulator clock'),
+        ('sim', EnvironmentVariable(SIM_ENV, default_value='false'),
+         f'Use the simulator clock; default ${SIM_ENV}, else false'),
         ('urdf_file', str(package_path('description', 'blastoise', 'blastoise.xacro')),
          'Robot description (.xacro or .urdf)'),
         ('mavros_params_file', f'{config}/mavros.yaml', 'MAVROS parameters'),

@@ -99,7 +99,8 @@ commands:
     details: >-
       Runs one task tree (mhseals_nav/tasks/trees) with its config/tasks/ YAML. Exits 0 success, 1 failure,
       2 timeout, 3 human override (the mux input rc, manual or hold), 4 refused (a human had control). Events on
-      /task/events, status on /task/status.
+      /task/events, status on /task/status. On a simulator robot (MHSEALS_SIM=true) it follows /clock;
+      --ros-args -p use_sim_time:=false overrides.
     params:
       - {name: --task, required: true, choices_from: ros2 run mhseals_nav run_task --list, description: 'The task to run, e.g. nav_channel, or mission for the whole run.'}
       - {name: --params, type: path, default: auto, description: 'A settings file for the task, e.g. config/tasks/mission_crane.yaml; auto is the task''s own.'}
@@ -108,7 +109,7 @@ commands:
     examples:
       - ros2 run mhseals_nav run_task --task nav_channel
       - ros2 run mhseals_nav run_task --task circle_test --set mark=red_buoy --set circle_radius=3.0 --set circle_clockwise=false
-      - ros2 run mhseals_nav run_task --task mission --params config/tasks/mission_crane.yaml --ros-args -p use_sim_time:=true
+      - ros2 run mhseals_nav run_task --task mission --params config/tasks/mission_crane.yaml
 
   - name: trial
     run: ros2 run mhseals_nav trial

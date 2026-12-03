@@ -29,6 +29,7 @@ from diagnostic_msgs.msg import DiagnosticArray
 from geometry_msgs.msg import Point, PoseStamped, Twist, Vector3Stamped
 from mavros_msgs.msg import GPSRAW
 from mhseals_nav import robot_geometry
+from mhseals_nav.layers import sim_time_args
 from mhseals_nav.msg import TrackArray
 from mhseals_nav.startup_projection import PRECISE_TREE
 from mhseals_nav.tasks import geometry, load_config, tracks
@@ -568,8 +569,10 @@ def main(args=None):
     except (KeyError, ValueError) as error:
         parser.error(str(error).strip('"'))
     # Without rclpy's SIGINT handler, Ctrl+C reaches finish() with a live context, so
-    # the final event goes out and a running Nav2 goal is cancelled.
-    rclpy.init(args=args, signal_handler_options=SignalHandlerOptions.NO)
+    # the final event goes out and a running Nav2 goal is cancelled. On a simulator robot
+    # ($MHSEALS_SIM) it follows /clock unless --ros-args -p use_sim_time:=false says otherwise.
+    rclpy.init(args=sim_time_args(sys.argv if args is None else args),
+               signal_handler_options=SignalHandlerOptions.NO)
     runner = TaskRunner(options.task, params)
     try:
         run(runner)

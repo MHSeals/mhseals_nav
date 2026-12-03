@@ -1,8 +1,10 @@
 """The package's config plumbing, free of ROS and domain logic.
 
-The strict YAML read, the one deep merge, dotted names to nesting, the launch boolean, and the
-package < deployment < operator startup layering with one identity per file read.
+The strict YAML read, the one deep merge, dotted names to nesting, the launch boolean, the
+simulator switch, and the package < deployment < operator startup layering with one identity
+per file read.
 """
+import os
 from copy import deepcopy
 from hashlib import sha256
 from math import isfinite
@@ -12,6 +14,9 @@ from types import MappingProxyType
 import yaml
 
 SOURCE = Path(__file__).resolve().parents[1]   # the source tree, when this module runs from one
+# true (a sim robot profile's astro.env): this robot is a simulator, so launch files' sim and
+# use_sim_time default to true and run_task/trial follow /clock. Explicit arguments still win.
+SIM_ENV = 'MHSEALS_SIM'
 
 
 def package_path(*parts):
@@ -100,6 +105,19 @@ def boolean(value):
     if not isinstance(value, str) or value.strip().lower() not in ('true', 'false', '1', '0'):
         raise ValueError(f'invalid launch boolean: {value}')
     return value.strip().lower() in ('true', '1')
+
+
+def simulated(environ=os.environ):
+    """Whether $MHSEALS_SIM marks this robot a simulator (unset: false; not a boolean: raises)."""
+    return boolean(environ.get(SIM_ENV) or 'false')
+
+
+def sim_time_args(argv, environ=os.environ):
+    """rclpy.init's argv, led by use_sim_time:=true when simulated(): a later -p still wins."""
+    argv = list(argv)
+    if not simulated(environ) or not argv:
+        return argv
+    return [argv[0], '--ros-args', '-p', 'use_sim_time:=true', '--', *argv[1:]]
 
 
 def read(selected):

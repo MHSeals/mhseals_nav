@@ -5,8 +5,10 @@ ros2 launch mhseals_nav mission.launch.py task:=nav_channel   (no task:= starts 
 
 from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument, LogInfo, OpaqueFunction
-from launch.substitutions import LaunchConfiguration
+from launch.substitutions import EnvironmentVariable, LaunchConfiguration
 from launch_ros.actions import Node
+
+from mhseals_nav.layers import SIM_ENV
 
 
 def task_node(context):
@@ -29,6 +31,8 @@ def generate_launch_description():
                               description='task tree name in config/tasks/; empty runs none'),
         DeclareLaunchArgument('params_file', default_value='',
                               description='task YAML; default config/tasks/<task>.yaml'),
-        DeclareLaunchArgument('sim', default_value='false', description='use simulation time'),
+        DeclareLaunchArgument('sim',
+                              default_value=EnvironmentVariable(SIM_ENV, default_value='false'),
+                              description=f'use simulation time; default ${SIM_ENV}, else false'),
         OpaqueFunction(function=task_node),
     ])

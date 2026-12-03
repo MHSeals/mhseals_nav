@@ -29,7 +29,7 @@ import signal
 import sys
 import time
 
-from mhseals_nav.layers import config_path, load_strict
+from mhseals_nav.layers import config_path, load_strict, sim_time_args
 
 LOG_KIND = 'trial'
 YAW_DEADBAND = 0.05     # rad/s: yaw rates inside this are not a sign (noise around zero)
@@ -341,7 +341,8 @@ def run(args):
     box = box if args.box in (None, 'auto') else args.box
     box = parse_box(box) if box and box.lower() != 'none' else None
     previous = install_stop_handlers()
-    rclpy.init(signal_handler_options=SignalHandlerOptions.NO)
+    # On a simulator robot ($MHSEALS_SIM) goal stamps follow /clock, as Nav2 does.
+    rclpy.init(args=sim_time_args(sys.argv[:1]), signal_handler_options=SignalHandlerOptions.NO)
     node = rclpy.create_node('trial')
     events = node.create_publisher(String, args.events, 10)
     markers = node.create_publisher(MarkerArray, '/trial/course', QoSProfile(

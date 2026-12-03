@@ -11,6 +11,7 @@ so a test can show that bad input fails before any.
 """
 
 import importlib.util
+import os
 from pathlib import Path
 import sys
 from types import ModuleType
@@ -59,6 +60,16 @@ class LaunchConfiguration:
         return context[self.name]
 
 
+class EnvironmentVariable:
+    """EnvironmentVariable(name, default_value=...): the variable when performed, else the default."""
+
+    def __init__(self, name, default_value=None):
+        self.name, self.default_value = name, default_value
+
+    def perform(self, context):
+        return os.environ.get(self.name, self.default_value)
+
+
 def performed(value, context):
     """Return a launch value as text: strings stay, substitutions perform, lists join."""
     if hasattr(value, 'perform'):
@@ -74,6 +85,7 @@ class Harness:
         self.built = []
         self.modules = {}
         self.shutdown = []
+        monkeypatch.delenv('MHSEALS_SIM', raising=False)   # tests set it; the shell's stays out
         self._fake_modules()
 
     def _fake_modules(self):
@@ -105,6 +117,7 @@ class Harness:
         package.actions = module('launch.actions', **actions)
         package.substitutions = module('launch.substitutions',
                                        LaunchConfiguration=LaunchConfiguration,
+                                       EnvironmentVariable=EnvironmentVariable,
                                        PathJoinSubstitution=join)
         package.conditions = module('launch.conditions', IfCondition=kind('IfCondition'),
                                     UnlessCondition=kind('UnlessCondition'))
