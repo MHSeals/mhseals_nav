@@ -19,11 +19,8 @@ def test_integer_policy_launch_and_worker_project_as_double(
     """Integer-spelled partial YAML and rate aliases retain DOUBLE compatibility."""
     selected = layer(tmp_path, {key: 1})
     projected = resolve_setup(selected, {'mavros_imu_rate': '12'})
-    urdf = tmp_path / 'robot.urdf'
-    urdf.write_text('<robot/>')
-    node = named(harness.run('localization.launch.py', urdf_file=str(urdf),
-                             mavros_setup_params_file=str(selected), mavros_imu_rate='12'),
-                 'mavros_setup')
+    node = named(harness.run('sensors.launch.py', fcu='boat', mavros_setup_params_file=str(selected),
+                             mavros_imu_rate='12'), 'mavros_setup')
     assert type(node.parameters[1][key]) is float
     assert Parameter(key, value=node.parameters[1][key]).type_ == Parameter.Type.DOUBLE
     assert Parameter(key, value=installed_setup_defaults()[key]).type_ == Parameter.Type.DOUBLE

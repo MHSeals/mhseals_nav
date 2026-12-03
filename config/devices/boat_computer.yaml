@@ -1,0 +1,2 @@
+# The boat computer: the FCU (CubeOrange on USB) is its sensor. Arguments for every layer it runs.
+fcu: boat

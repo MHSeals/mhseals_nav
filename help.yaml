@@ -6,26 +6,25 @@
 package: mhseals_nav
 summary: The boat's sense of where it is and where to go - position, cameras and lidar, navigation, tasks and RTK GPS.
 commands:
-  - name: device
-    run: ros2 launch mhseals_nav device.launch.py
+  - name: bringup
+    run: ros2 launch mhseals_nav bringup.launch.py
     level: setup
     host: boat_computer
-    summary: Start one computer's share of the boat software by hand; astro up normally does this for you.
-    notes: Useful to start or restart a single part while debugging, e.g. only localization on the boat computer.
+    summary: Start layers of the boat software on this computer by hand, with what they need here; astro up normally does this for you.
+    notes: Useful to start or restart one layer while debugging, e.g. localization on the boat computer.
     details: >-
-      Each part is one domain launch file (localization, perception, navigation, mission; sim_bridge in the sim)
-      with the arguments that pick this computer's hardware, from config/devices/<device>.yaml (extends: inherits
-      another profile, e.g. sim extends odroid and jetson). Layers: $ROS_WS/config/devices/<device>.yaml, then
-      ~/.config/mhseals/devices/, then overrides. The drive stack is mhseals_hardware's drive.
+      Layers (config/layers.yaml): sensors, localization, perception, drive, navigation and mapping; each starts the
+      layers it needs that run on this computer (deps:=false: only it). This computer's arguments come from
+      config/devices/<role>.yaml, the robot's (the sim) from config/devices/<robot>.yaml; NAME:=VALUE wins.
     params:
-      - {name: device, required: true, choices_from: ros2 run mhseals_nav device_parts --devices, list: true,
-         description: 'Which computer this is, by its profile, e.g. odroid for the boat computer.'}
-      - {name: only, choices_from: ros2 run mhseals_nav device_parts, list: true,
-         description: 'Only these parts, comma-separated, e.g. localization; leave empty to start all of them.'}
-      - {name: overrides, description: 'Settings for this run only, as JSON in the device file layout.'}
+      - {name: layers, choices: [sensors, localization, perception, drive, navigation, mapping], list: true,
+         description: 'Layers to start, comma-separated, e.g. drive; leave empty for this computer''s usual ones.'}
+      - {name: deps, choices: ['true', 'false'], default: 'true', description: 'Also start the layers they need here.'}
+      - {name: role, description: 'Which computer this is, e.g. boat_computer; astro sets it for you.'}
+      - {name: robot, description: 'Which robot, e.g. sim; astro sets it for you.'}
     examples:
-      - ros2 launch mhseals_nav device.launch.py device:=odroid only:=localization
-      - ros2 launch mhseals_nav device.launch.py device:=sim
+      - ros2 launch mhseals_nav bringup.launch.py layers:=drive
+      - ros2 launch mhseals_nav bringup.launch.py layers:=localization deps:=false
 
   - name: rtk base
     run: ros2 run mhseals_nav rtk base
@@ -93,7 +92,7 @@ commands:
     run: ros2 run mhseals_nav run_task
     level: core
     host: boat_computer
-    needs: [localization, drive+controller, nav]
+    needs: [localization, drive+controller, navigation]
     summary: Run one autonomous task (say, the navigation channel) or the whole mission, and see whether it succeeded.
     notes: Taking over with the remote ends it. It starts the software it needs first.
     details: >-
@@ -115,12 +114,12 @@ commands:
     run: ros2 run mhseals_nav trial
     level: core
     host: boat_computer
-    needs: [localization, drive+controller, nav]
+    needs: [localization, drive+controller, navigation]
     summary: Have the boat drive a set shape (a square, a zigzag, a figure eight in the pool) on its own and score how well it followed it, to compare navigation settings.
     notes: >-
       The course starts where the boat is now, so leave room. It prints the score and adds it to today's log.
       Pool courses stop the boat if it leaves a 9 x 4 m box around the course. home drives back to where
-      today's last trial started. In the pool, start the navigation with astro up nav --with pool.
+      today's last trial started. In the pool, start the navigation with astro up navigation --with pool.
     details: >-
       Courses are config/trials/<course>.yaml, driven through Nav2; pool-* courses' points are fractions of
       their length: key (set it to the pool's straightaway, or use --scale). Metrics: time, mean/max cross-track error, final position

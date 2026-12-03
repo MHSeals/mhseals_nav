@@ -29,13 +29,12 @@ def test_the_generic_helpers_are_written_once():
 
 
 def test_package_files_come_from_the_source_tree_when_running_from_it():
-    from mhseals_nav import device_profile, layers, robot_geometry, yaml_params
+    from mhseals_nav import layers, robot_geometry, yaml_params
     from mhseals_nav.mavros_configuration import package_setup
     from mhseals_nav.tasks import params
     assert layers.package_path() == ROOT
     assert yaml_params.config_path('hull.yaml') == ROOT / 'config/hull.yaml'
     assert params.config_path('mission.yaml') == str(ROOT / 'config/tasks/mission.yaml')
-    assert device_profile.share() == ROOT
     assert robot_geometry.description_dir() == ROOT / 'description'
     assert package_setup() == ROOT / 'config/mavros_setup.yaml'
 

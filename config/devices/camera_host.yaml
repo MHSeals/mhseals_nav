@@ -1,0 +1,5 @@
+# The camera computer (Orin, ZED 2i, VLP16). The ZED's IMU and magnetometer are a second IMU and a third
+# heading source beside the FCU's.
+camera: boat
+lidar: boat
+diagnostic: true

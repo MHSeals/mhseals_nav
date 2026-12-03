@@ -12,8 +12,9 @@ def test_sim_time_comes_first_so_a_later_parameter_wins():
         'run_task', '--ros-args', '-p', 'use_sim_time:=true', '--', *argv[1:]]
 
 
-@pytest.mark.parametrize('filename', ['localization.launch.py', 'perception.launch.py',
-                                      'navigation.launch.py', 'mission.launch.py'])
+@pytest.mark.parametrize('filename', ['sensors.launch.py', 'localization.launch.py',
+                                      'perception.launch.py', 'navigation.launch.py',
+                                      'mapping.launch.py'])
 def test_the_sim_argument_defaults_to_the_variable(harness, monkeypatch, filename):  # noqa: F811
     assert harness.declared(filename)['sim'] == 'false'
     monkeypatch.setenv(SIM_ENV, 'true')

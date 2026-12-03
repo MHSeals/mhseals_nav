@@ -1,4 +1,4 @@
-# Lake: open water, first water runs (`astro up nav --with lake` -> preset:=lake), merged over
+# Lake: open water, first water runs (`astro up navigation --with lake` -> preset:=lake), merged over
 # nav2_params.yaml. Only the keys that differ: slower, looser at goals (GPS), slower to abort, and
 # MPPI rides out a short "Optimizer fail" instead of aborting. Reviewed, not sim- or boat-proven:
 # RC in hand. A measured nav2_limits velocity still only lowers these; accelerations stay the base's.

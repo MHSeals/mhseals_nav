@@ -61,12 +61,12 @@ def test_a_missing_vessel_network_env_warns_once_and_never_falls_back(
 def test_the_lidar_launch_takes_lidar_ip_and_refuses_without_one(
         harness, share, boat_network_env, monkeypatch):  # noqa: F811
     from mhseals_nav.lidar_configuration import resolve_lidar
-    perception = harness.load('perception.launch.py')
-    monkeypatch.setattr(perception, 'resolve_lidar',
+    sensors = harness.load('sensors.launch.py')
+    monkeypatch.setattr(sensors, 'resolve_lidar',
                         lambda *args, **kwargs: resolve_lidar(*args, share=share, **kwargs))
 
     def driver(**arguments):
-        nodes = harness.run('perception.launch.py', camera='none', **arguments)
+        nodes = harness.run('sensors.launch.py', lidar='boat', **arguments)
         return nodes[0]['parameters'][0]['device_ip']
     boat_network_env.write_text('LIDAR_IP=10.9.8.7\n')
     assert driver() == '10.9.8.7'

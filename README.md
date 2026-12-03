@@ -6,19 +6,27 @@ The boat's autonomy: localization (MAVROS and two EKFs), perception (camera and 
 task trees. It runs the same on the boat and in the [CRANE](https://github.com/1unarzDev/crane_sim) simulator. The
 thrusters are [mhseals_hardware](https://github.com/MHSeals/mhseals_hardware).
 
-### Usage
+### Starting the robot
+
+The software comes up in layers, each started with the layers it needs ([`config/layers.yaml`](config/layers.yaml)):
+
+| Layer | Runs on | What it starts | Needs |
+| --- | --- | --- | --- |
+| `sensors` | boat and camera computers | MAVROS, the ZED, the Velodyne; the sim's bridge | |
+| `localization` | boat computer | robot TF and the EKFs | sensors |
+| `perception` | camera computer | object tracker and `/perception/costmap` | sensors, localization |
+| `drive` | boat computer | [mhseals_hardware](https://github.com/MHSeals/mhseals_hardware)'s thrusters | localization |
+| `navigation` | boat computer | Nav2 | localization, perception, drive |
+| `mapping` | boat computer | RTAB-Map's `/map`, which nothing navigates by | localization |
 
 ```bash
-astro up                      # localization, perception and drive, each on its host
-astro up nav                  # Nav2 on the boat computer
-astro task --task nav_channel # run one task tree
-astro trial line --scale 0.5  # drive a 10 m out-and-back through Nav2 and print its metrics
-astro rtk status              # RTK fix, satellites and correction source
+astro up                          # sensors, localization, perception and drive, each on its computer
+astro up navigation --with pool   # Nav2 too, and whatever it needs that is down
+ros2 launch mhseals_nav bringup.launch.py layers:=drive   # by hand: drive and what it needs on this computer
 ```
 
-Without astro, `ros2 launch mhseals_nav device.launch.py device:=PROFILE [only:=a,b]` starts one computer's parts.
-Profiles live in `config/devices/` (`odroid`, `jetson`, `operator`, `sim`); `ros2 run mhseals_nav device_parts`
-lists what each part does.
+By hand, `deps:=false` starts only the named layers. In the sim (`astro use sim`) the same commands run against
+crane_ml's simulator. The remote control always takes over from software through drive's command mux.
 
 ### Tasks
 

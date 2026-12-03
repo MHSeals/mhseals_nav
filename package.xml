@@ -67,8 +67,8 @@
   <exec_depend>ros_tcp_endpoint</exec_depend>
   <exec_depend>velodyne_driver</exec_depend>
   <exec_depend>velodyne_pointcloud</exec_depend>
-  <!-- zed_wrapper, zed_msgs and zed_interfaces come with the host's zed capability (the jetson
-       profile's requires); test_launch_packages checks that only such a profile starts them. -->
+  <!-- zed_wrapper, zed_msgs and zed_interfaces come with the camera computer's image;
+       test_launch_packages checks that only its role (camera_host) starts them. -->
 
   <test_depend>ament_copyright</test_depend>
   <test_depend>ament_flake8</test_depend>

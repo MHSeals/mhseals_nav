@@ -44,7 +44,6 @@ set(ENTRY_POINTS
   magcal=magcal
   trial=trial
   rviz=rviz
-  device_parts=device_parts
 )
 foreach(entry ${ENTRY_POINTS})
   string(REPLACE "=" ";" entry "${entry}")

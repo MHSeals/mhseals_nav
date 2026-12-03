@@ -1,5 +1,5 @@
 # Pool: a small enclosed pool (about 10 x 4.5 m), slow and tight, merged over nav2_params.yaml
-# (`astro up nav --with pool` -> preset:=pool). Only the keys that differ from the lake tuning.
+# (`astro up navigation --with pool` -> preset:=pool). Only the keys that differ from the lake tuning.
 # Regulated Pure Pursuit instead of the shim + MPPI (sim 11-24 navtune H4 h4-1: pool-line 2/2 final 0.10 m,
 # pool-square 4/4 final 0.25 m, both again under a 0.05 m/s cross current; every MPPI variant stalled or
 # oscillated near the goals). `replace` swaps the whole FollowPath block, so no MPPI key is left behind.

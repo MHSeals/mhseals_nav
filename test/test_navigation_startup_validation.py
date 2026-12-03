@@ -251,7 +251,7 @@ def test_a_nan_ceiling_passed_in_directly_is_refused(base):
         validated_merge_limits(base, {}, {'vx_max': float('nan')})
 
 
-# navigation.launch.py's switches and mission.launch.py
+# navigation.launch.py
 
 def test_nav2_owns_the_velocity_output_and_the_plan_rviz_reads(harness):  # noqa: F811
     nodes = harness.run('navigation.launch.py')
@@ -267,36 +267,7 @@ def test_nav2_owns_the_velocity_output_and_the_plan_rviz_reads(harness):  # noqa
     assert not {'object_tracker', 'rtabmap'} & set(executables(nodes))
 
 
-@pytest.mark.parametrize('sim', ['false', 'true', '0', 'True'])
-def test_mapping_is_rtabmap_on_the_lidar_with_a_boolean_clock(harness, sim):  # noqa: F811
-    def navigation(**arguments):
-        return harness.run('navigation.launch.py', **arguments)
-    (rtabmap,) = navigation(nav2='false', mapping='true', sim=sim)
-    assert (rtabmap['package'], rtabmap['executable']) == ('rtabmap_slam', 'rtabmap')
-    assert rtabmap['parameters'][1] == {'use_sim_time': sim in ('true', 'True')}
-    assert rtabmap['parameters'][0].endswith('/config/rtabmap.yaml')
-    assert dict(rtabmap['remappings'])['/scan_cloud'] == '/points'
-    assert executables(navigation(mapping='true'))[-1] == 'rtabmap'
-    assert navigation(nav2='false') == []
-
-
-@pytest.mark.parametrize('arguments', [
-    {'nav2': 'yes'}, {'nav2': 'false', 'mapping': 'on'}, {'sim': ''}])
-def test_an_invalid_navigation_switch_fails_before_any_node(harness, arguments):  # noqa: F811
+def test_an_invalid_clock_fails_before_any_node(harness):  # noqa: F811
     with pytest.raises(ValueError):
-        harness.run('navigation.launch.py', **arguments)
+        harness.run('navigation.launch.py', sim='')
     assert harness.built == []
-
-
-def test_mission_starts_nothing_without_a_task(harness):  # noqa: F811
-    assert harness.run('mission.launch.py') == []
-
-
-@pytest.mark.parametrize('sim', ['true', 'false'])
-def test_mission_runs_the_task_with_its_parameters_and_clock(harness, sim):  # noqa: F811
-    (task,) = harness.run('mission.launch.py', task='nav_channel', sim=sim)
-    assert (task['package'], task['executable']) == ('mhseals_nav', 'run_task')
-    assert task['arguments'] == ['--task', 'nav_channel']
-    assert task['parameters'] == [{'use_sim_time': sim == 'true'}]
-    (chosen,) = harness.run('mission.launch.py', task='nav_channel', params_file='/x/t.yaml')
-    assert chosen['arguments'] == ['--task', 'nav_channel', '--params', '/x/t.yaml']

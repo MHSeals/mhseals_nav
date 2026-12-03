@@ -5,7 +5,7 @@
 # the rest of the driver pair (perception.launch.py lidar:=velodyne); lidar_deployment_file and lidar_params_file
 # lay driver: overrides over it, then velodyne_ip and velodyne_port.
 tune:
-  # Sim only (sim_bridge.launch.py): smear crane_ml's instantaneous /points over a VLP16
+  # Sim only (sensors.launch.py): smear crane_ml's instantaneous /points over a VLP16
   # sweep with the ground-truth motion (lidar_smear.py), so scans of a turning boat misalign as
   # on the water and lidar_relay's deskew can be judged.
   smear: false
