@@ -1,0 +1,81 @@
+# crane_ml's simulator with this team's software beside it, run as on the boat: crane sim up --stack mhseals.
+# crane finds this file on its stack path (CRANE_STACKS, or stacks: in ~/.config/crane/crane.yaml naming this
+# directory); auto picks it when the astro_dock checkout below is here. Its T2 and T1 sections lay over the boat
+# domain's tiers.T2 and tiers.T1.sim (crane_ml crane/sim/stacks.py).
+about: "the team's software in astro_dock's container, as on the boat (mhseals_nav bringup.launch.py)"
+domains: [boat]
+T2:
+  robot: sim                                  # the astro robot profile whose network.env names ROS_DOMAIN_ID
+  # The host tooling the world stands in for: its checkout ({dock}), its robot profiles, the env that names its
+  # selected robot (an exported ROS_DOMAIN_ID counts only for the sim robot; it goes into the container as
+  # robot_env=sim), its heavy guard and its up command. Each {env, default}: $env when set, else default.
+  host:
+    dock: {env: ASTRO_DOCK, default: '~/astro_dock'}
+    profiles: {env: ASTRO_PROFILES, file: {env: ASTRO_PROFILES_CONFIG, default: '~/.config/astro/profiles.env',
+                                           key: ASTRO_PROFILES}, default: '{dock}/profiles'}
+    robot_env: ASTRO_ROBOT
+    vessel_env: ASTRO_VESSEL                  # astro's old name for robot_env: trusted too, never passed in
+    heavy: '{dock}/.handoff/tools/heavy'      # the guard when crane's bin/heavy is missing
+    up: astro sim up
+  # The sim's drive state file (astro's sim profile exports it as ASTRO_STATE): crane pairs it with the plant card
+  # on every up.
+  state: {env: ASTRO_STATE, default: '~/.config/mhseals/hardware_sim.yaml'}
+  # The window keys drive through the team's stack (its drive layer must be up, with the velocity controller):
+  # SI body velocity on topic, which the controller tracks on the mux's manual lane; the mux state says whether
+  # it took them (the player drives itself otherwise, and respects a hold). crane passes these to the player.
+  teleop:
+    topic: /cmd_vel/manual_velocity
+    kind: velocity
+    state: {topic: /command_mux/state, field: input, driving: manual, held: [hold, rc]}
+  ros:
+    # ros2 launch ARGS in the container: the default layers but drive (astro up drive starts it; astro up mapping
+    # the optional mapping), the sim's bridge on crane's port. Nav arguments (crane sim up --nav NAME:=VALUE) are
+    # appended as given.
+    launch: mhseals_nav bringup.launch.py layers:=sensors,localization,perception,navigation role:=boat_computer,camera_host robot:=sim deps:=false ros_port:={port}
+    container: sim_up_ros
+    label: sim_up=1
+    ip: 127.0.0.1
+    port_base: 10000                          # the ROS-TCP endpoint: port_base + ROS_DOMAIN_ID
+    endpoint_s: 60
+    ready_nodes: [ekf_local, bt_navigator]
+    ready_s: 120                              # crane sim restart ros: how long to wait for ready_nodes
+    # crane sim restart nav: the navigation layer alone, in the running container, so new nav2_limits in the state
+    # take effect. {match} is a regex over the nav nodes' `__node:=NAME` launch argument (exact names, so never the
+    # launch itself, the EKFs, mapping, the object tracker or the ROS-TCP endpoint); {args} the nav arguments.
+    restart:
+      nav:
+        match: '__node:=(controller_server|planner_server|behavior_server|bt_navigator|waypoint_follower|velocity_smoother|lifecycle_manager_navigation)( |$)'
+        stop: ['pkill -TERM -f -- {match}']
+        alive: 'pgrep -f -- {match}'              # exit 0 while any is left
+        kill: ['pkill -KILL -f -- {match}']
+        stop_s: 20                                # TERM, then this long, then KILL; then the same again
+        start: ['ros2 launch mhseals_nav bringup.launch.py layers:=navigation role:=boat_computer robot:=sim deps:=false{args}']
+        ready: {nodes: [bt_navigator], state: 'ros2 lifecycle get /{node}', expect: active}
+        ready_s: 90
+    # The container mirrors astro_dock's dev container (.devcontainer/docker-compose.yml), so `astro on sim` works
+    # inside it. {dock} the checkout, {ws} workspace, {run} the state dir, {home} $HOME. A nav argument's host path
+    # under a mount is passed as the container sees it.
+    image: {env: ASTRO_IMAGE, compose: .devcontainer/docker-compose.yml}
+    user: roboboat
+    home: /home/roboboat
+    workspace: /home/roboboat/roboboat_ws
+    # The state paths astro exports, passed in with a leading $HOME mapped to the container's home, so Nav2 and the
+    # drivers read the sim's state, never a boat's.
+    state_env: [ASTRO_STATE, MHSEALS_HARDWARE_CONFIG]
+    env: ['ROS_WS={ws}', 'BASH_ENV={ws}/.devcontainer/dev.bashrc',
+          'FASTRTPS_DEFAULT_PROFILES_FILE={ws}/config/fastdds.xml', 'FASTDDS_DEFAULT_PROFILES_FILE={ws}/config/fastdds.xml']
+    mounts: ['{dock}:{ws}', '{run}:{run}', '{home}/.config/mhseals:/home/roboboat/.config/mhseals',
+             '{home}/.config/astro:/home/roboboat/.config/astro']
+    dirs: ['{home}/.config/mhseals', '{home}/.config/astro', '{dock}/bags/sim']
+  # What crane sim status suggests next, while the sim runs and once it is down.
+  next_up: ['astro on sim', 'astro up drive',
+            'astro rec start ... ; astro test ... ; astro trial ...   (astro sim down when done)']
+  next_down: ['astro sim up']
+T1:
+  ros:
+    # The T1 twin publishes the raw sensor topics itself: no sensors or perception layer. sensors: the real EKFs
+    # run on them; truth: the twin's odometry, no EKFs.
+    launch:
+      sensors: mhseals_nav bringup.launch.py layers:=localization,navigation role:=boat_computer robot:=sim deps:=false
+      truth: mhseals_nav bringup.launch.py layers:=navigation role:=boat_computer robot:=sim deps:=false
+    ready_nodes: {sensors: [ekf_local, bt_navigator], truth: [bt_navigator]}

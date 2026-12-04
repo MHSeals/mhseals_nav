@@ -54,6 +54,20 @@ def test_every_device_argument_is_a_layers_argument(harness):  # noqa: F811
         assert set(device(path.stem)) <= declared, path.name
 
 
+
+def test_cranes_sim_stack_launches_layers_bringup_plans(harness):  # noqa: F811
+    """config/crane/mhseals.yaml (crane_ml's sim stack): each launch line plans on its roles, and every other
+    argument it passes is declared by one of the layers it starts."""
+    import yaml
+    stack = yaml.safe_load((ROOT / 'config/crane/mhseals.yaml').read_text())
+    ros = stack['T2']['ros']
+    for line in [ros['launch'], *ros['restart']['nav']['start'], *stack['T1']['ros']['launch'].values()]:
+        words = dict(w.split(':=', 1) for w in line.replace('{args}', '').split() if ':=' in w)
+        planned = plan(words.pop('layers'), words.pop('role'), words.pop('robot'), words.pop('deps') == 'true')
+        declared = {name for _, package, file, _ in planned if package == 'mhseals_nav'
+                    for name in harness.declared(file)}
+        assert set(words) <= declared, line
+
 def test_bringup_includes_each_layer_once_and_an_argument_given_wins(harness):  # noqa: F811
     found = [included(r) for r in harness.run('bringup.launch.py', layers='localization',
                                               role='boat_computer', robot='', fcu='none')]
