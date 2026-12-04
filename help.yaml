@@ -8,20 +8,22 @@ summary: The boat's sense of where it is and where to go - position, cameras and
 commands:
   - name: bringup
     run: ros2 launch mhseals_nav bringup.launch.py
-    level: setup
+    level: core
     host: boat_computer
-    summary: Start layers of the boat software on this computer by hand, with what they need here; astro up normally does this for you.
+    summary: Start the robot's software, layer by layer (sensors, position, drive...), on this computer by hand; astro up is the usual way to start it.
     notes: Useful to start or restart one layer while debugging, e.g. localization on the boat computer.
     details: >-
-      Layers (config/layers.yaml): sensors, localization, perception, drive, navigation and mapping; each starts the
-      layers it needs that run on this computer (deps:=false: only it). This computer's arguments come from
-      config/devices/<role>.yaml, the robot's (the sim) from config/devices/<robot>.yaml; NAME:=VALUE wins.
+      The layers are config/layers.yaml's (listed under layers above); each starts the layers it needs that run
+      on this computer (deps:=false: only it). This computer's arguments come from config/devices/<role>.yaml,
+      the robot's (the sim) from config/devices/<robot>.yaml; NAME:=VALUE wins.
     params:
-      - {name: layers, choices: [sensors, localization, perception, drive, navigation, mapping], list: true,
+      - {name: layers, choices_from: python3 -m mhseals_nav.bringup --list, list: true,
          description: 'Layers to start, comma-separated, e.g. drive; leave empty for this computer''s usual ones.'}
-      - {name: deps, choices: ['true', 'false'], default: 'true', description: 'Also start the layers they need here.'}
-      - {name: role, description: 'Which computer this is, e.g. boat_computer; astro sets it for you.'}
-      - {name: robot, description: 'Which robot, e.g. sim; astro sets it for you.'}
+      - {name: deps, choices: ['true', 'false'], default: 'true', description: 'Also start the layers they need that run on this computer.'}
+      - {name: role, description: 'Which computer this is, e.g. boat_computer; astro sets it for you.',
+         free: astro sets it from this computer's roles}
+      - {name: robot, description: 'Which robot this computer belongs to, e.g. sim; astro sets it for you.',
+         free: astro sets it from the robot profile}
     examples:
       - ros2 launch mhseals_nav bringup.launch.py layers:=drive
       - ros2 launch mhseals_nav bringup.launch.py layers:=localization deps:=false
@@ -64,7 +66,7 @@ commands:
     params:
       - {name: mode, required: true, choices: [leg, yaw, orient, full, check, restore], description: 'What to do: leg and yaw calibrate at a true heading, full is the onboard calibration, orient and check only read.'}
       - {name: --send, type: bool, description: 'Write to the FCU (leg, yaw, full); without it the command is only printed.'}
-      - {name: --yaw-deg, description: 'True heading of the bow, degrees from true north (yaw, check).'}
+      - {name: --yaw-deg, type: float, description: 'True heading of the bow, degrees from true north (yaw, check), e.g. 212.5.'}
     examples:
       - ros2 run mhseals_nav magcal leg --direction forward
       - ros2 run mhseals_nav magcal yaw --yaw-deg 212.5 --send
@@ -104,7 +106,8 @@ commands:
       - {name: --task, required: true, choices_from: ros2 run mhseals_nav run_task --list, description: 'The task to run, e.g. nav_channel, or mission for the whole run.'}
       - {name: --params, type: path, default: auto, description: 'A settings file for the task, e.g. config/tasks/mission_crane.yaml; auto is the task''s own.'}
       - {name: --profile, choices: [qualifying, finals], default: auto, description: "Which competition round's settings to use: qualifying or finals; auto keeps the mission's own."}
-      - {name: --set, default: none, description: 'Change one setting of the task for this run, KEY=VALUE (give it again for more), e.g. mark=red_buoy; a key the task does not have is refused.'}
+      - {name: --set, default: none, description: 'Change one setting of the task for this run, KEY=VALUE (give it again for more), e.g. mark=red_buoy; a key the task does not have is refused.',
+         free: any of the task's settings with its new value}
     examples:
       - ros2 run mhseals_nav run_task --task nav_channel
       - ros2 run mhseals_nav run_task --task circle_test --set mark=red_buoy --set circle_radius=3.0 --set circle_clockwise=false

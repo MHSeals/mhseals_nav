@@ -4,16 +4,18 @@ config/layers.yaml declares the layers (``stacks:``, as astro reads it): each on
 role(s), needs and default. ``plan`` picks the named layers (none: this computer's default ones) and, with
 deps, every layer they need, keeping those whose host is one of this computer's roles, in file order. A
 layer's arguments are config/devices/<role>.yaml of each of its roles here, then <robot>.yaml (the sim's).
+``python3 -m mhseals_nav.bringup --list`` prints the layers for astro help (``describe``).
 """
 from pathlib import Path
+import sys
 
 from .layers import config_path, load_strict
 
-KEYS = {'launch', 'host', 'needs', 'ready', 'default', 'with'}
+KEYS = {'about', 'launch', 'host', 'needs', 'ready', 'default', 'with'}
 
 
 def load(path=None):
-    """{name: {'launch': (package, file), 'hosts': [roles], 'needs': [names], 'default': bool}}."""
+    """{name: {'about', 'launch': (package, file), 'hosts', 'needs': [names], 'default': bool}}."""
     path = Path(path or config_path('layers.yaml'))
     raw = (load_strict(path.read_text(), path) or {}).get('stacks') or {}
     found = {}
@@ -28,13 +30,35 @@ def load(path=None):
         hosts = hosts if isinstance(hosts, list) else [hosts]
         if not hosts or not all(isinstance(h, str) and h for h in hosts):
             raise ValueError(f'{where}.host: a role or a list of roles')
-        found[name] = {'launch': (package, file), 'hosts': hosts, 'needs': list(spec.get('needs') or []),
+        found[name] = {'about': str(spec.get('about') or ''), 'launch': (package, file), 'hosts': hosts,
+                       'needs': list(spec.get('needs') or []),
                        'default': spec.get('default', True) is not False}
     for name, spec in found.items():
         for need in spec['needs']:
             if need not in found:
                 raise ValueError(f'{path.name}: {name} needs {need!r}, which is not a layer')
     return found
+
+
+def describe(table=None):
+    """['NAME<TAB>what it starts · on ROLES · needs LAYERS · off by default'] per layer, in file order."""
+    table = load() if table is None else table
+    lines = []
+    for name, spec in table.items():
+        parts = [spec['about'], 'on ' + ', '.join(spec['hosts'])]
+        parts += [f'needs {", ".join(spec["needs"])}'] if spec['needs'] else []
+        parts += [] if spec['default'] else ['off by default']
+        lines.append(f'{name}\t' + ' · '.join(p for p in parts if p))
+    return lines
+
+
+def main(argv=None):
+    """--list: the layers, one per line (describe)."""
+    if list(sys.argv[1:] if argv is None else argv) != ['--list']:
+        print('usage: python3 -m mhseals_nav.bringup --list', file=sys.stderr)
+        return 2
+    print('\n'.join(describe()))
+    return 0
 
 
 def device(name, directory=None):
@@ -103,3 +127,7 @@ def actions(context, planned):
         PythonLaunchDescriptionSource([FindPackageShare(package), f'/launch/{file}']),
         launch_arguments=[(key, value) for key, value in arguments.items() if key not in given])])
         for _, package, file, arguments in planned]
+
+
+if __name__ == '__main__':
+    sys.exit(main())

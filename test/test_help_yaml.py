@@ -13,10 +13,23 @@ def params(name):
 
 
 def test_bringup_is_the_only_launch_and_its_layers_are_the_files():
-    from mhseals_nav.bringup import load
     launches = [c for c in COMMANDS.values() if c['run'].startswith('ros2 launch')]
     assert [c['run'] for c in launches] == ['ros2 launch mhseals_nav bringup.launch.py']
-    assert params('bringup')['layers']['choices'] == list(load())
+    assert 'choices' not in params('bringup')['layers']   # the layers are layers.yaml's alone
+
+
+def test_bringup_lists_every_layer_of_layers_yaml_described(capsys):
+    from mhseals_nav.bringup import main
+    layers = params('bringup')['layers']
+    assert layers['choices_from'] == 'python3 -m mhseals_nav.bringup --list'
+    assert layers['list'] is True
+    assert main(['--list']) == 0
+    listed = dict(line.split('\t') for line in capsys.readouterr().out.splitlines())
+    stacks = yaml.safe_load((ROOT / 'config/layers.yaml').read_text())['stacks']
+    assert list(listed) == list(stacks)
+    for name, spec in stacks.items():
+        assert listed[name].startswith(spec['about'] + ' · on '), name
+        assert ('off by default' in listed[name]) == (spec.get('default') is False), name
 
 
 def test_every_entry_has_a_level_and_a_host():

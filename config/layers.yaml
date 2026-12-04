@@ -1,40 +1,47 @@
 # The robot's layers, lowest first: what each starts, on which computer (a registry role), what it needs and
 # when it is up. bringup.launch.py starts a layer and the layers it needs on this computer; astro up starts
 # them as stacks, each on its host (the robot profile's astro.stacks_file names this file), so both agree.
+#   about    what it starts (astro help)
 #   launch   PACKAGE/FILE.launch.py           host    the role(s) it runs on
 #   needs    layers that must be up first     ready   topics that say it is up (per host when on several)
 #   with     arguments `astro up --with NAME` adds    default  false: not in a bare `astro up` or bringup
 # Each computer's arguments for its layers: config/devices/<role>.yaml; a robot's over them: <robot>.yaml.
 run: ros2 launch mhseals_nav bringup.launch.py layers:={name} role:={host} deps:=false   # how astro starts one
 stacks:
-  sensors:        # the drivers: MAVROS, the ZED, the Velodyne and this computer's health; the sim's bridge
+  sensors:
+    about: 'the drivers: MAVROS (the flight controller), the ZED camera, the Velodyne lidar and the computer''s health; the sim''s bridge'
     launch: mhseals_nav/sensors.launch.py
     host: [boat_computer, camera_host]
     ready: {boat_computer: [/mavros/rc/in], camera_host: [/points, /front_camera/camera_info]}
-  localization:   # where the boat is: the robot TF and the two EKFs
+  localization:
+    about: 'where the boat is: the robot TF and the two EKFs'
     launch: mhseals_nav/localization.launch.py
     host: boat_computer
     needs: [sensors]
     ready: [/odom/local]
-  perception:     # what is around it: the object tracker and /perception/costmap
+  perception:
+    about: 'what is around it: the object tracker and its obstacle map (/perception/costmap)'
     launch: mhseals_nav/perception.launch.py
     host: camera_host
     needs: [sensors, localization]
     ready: [/perception/published_footprint]   # each costmap cycle (the grid itself comes whole or as updates)
-  drive:          # the thrusters: driver and command mux; with controller, the velocity controller
+  drive:
+    about: 'the thrusters: their driver and the command mux; with controller, the speed controller too'
     launch: mhseals_hardware/drive.launch.py
     host: boat_computer
     needs: [localization]   # the controller follows /odom/local, the remote comes through MAVROS
     ready: [/command_mux/state, /thrusters/pwm]
     with: {controller: 'controller:=true'}
-  navigation:     # Nav2: drives to goals
+  navigation:
+    about: 'Nav2: drives the boat to goals'
     launch: mhseals_nav/navigation.launch.py
     host: boat_computer
     needs: [localization, perception, drive]   # its costmap holds only what /perception/costmap sends
     ready: [/local_costmap/published_footprint]   # each costmap cycle, whatever the preset
     default: false
     with: {pool: 'preset:=pool', lake: 'preset:=lake'}   # config/nav2_presets/<name>.yaml
-  mapping:        # a map of the course (RTAB-Map on the lidar): an observer, nothing navigates by it
+  mapping:
+    about: 'a map of the course (RTAB-Map on the lidar), only to look at: nothing navigates by it'
     launch: mhseals_nav/mapping.launch.py
     host: boat_computer
     needs: [localization]
