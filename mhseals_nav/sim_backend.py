@@ -1,5 +1,6 @@
 """Sim camera backend: Unity /detections + crane truth -> /perception/observations.
 
+Detections beyond the ZED's object range (camera.yaml fov.range) are dropped, as the ZED drops them.
 Injects heading, lag, extrinsic and stamp errors (live params) before conversion, then emits
 `plain` observations or, in `zed` mode, a ZED-shaped packet through `zed_backend.convert_objects`
 so the boat's own conversion code runs. Everything above the node class is pure (numpy only).
@@ -86,6 +87,19 @@ def in_fov(p, R_bc, fov):
     q = R_bc @ p
     return (q[0] > 0 and np.linalg.norm(p) <= fov['range']
             and abs(math.atan2(q[1], q[0])) <= fov['hfov'] / 2)
+
+
+def in_range(detections, max_range):
+    """The detections the ZED would report: its object detection stops at ``max_range`` m.
+
+    That is camera.yaml fov.range (= zed_boat object_detection.max_range, 20 m). crane's photometric
+    detector reports whatever the rendered frame shows, out to 30-75 m in daylight. Past the ZED's
+    range the tracker's depth term (depth_k rho^2: 18 m at 30 m, 112 m at 75 m) leaves such a
+    detection a ray: two far ones of a class (or of `unknown`) fused into a track near the camera,
+    and these stray tracks stood in gate 1 as obstacles (crane sim 12-06). ``detections`` is
+    [(label, score, p_camera, size)].
+    """
+    return [d for d in detections if float(np.linalg.norm(d[2])) <= max_range]
 
 
 def to_world(p, pose_wb, R_bc, t_bc):
@@ -420,6 +434,7 @@ class SimBackend(Node):
                     for d in msg.detections]
         except IndexError:
             return self.stage.drop('malformed')
+        dets = in_range(dets, self.cfg['fov']['range'])
         truth = self.truth_at(stamp * 1e-9)
         cfg, inj = self.cfg, self.injection()
         if inj != self.reported:  # phase boundaries reach the bag at frame resolution

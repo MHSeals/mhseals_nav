@@ -252,3 +252,10 @@ def test_course_truth_relative_to_the_data_root(tmp_path, monkeypatch):
     assert not Path(config['course_truth']).is_absolute()
     assert sb.truth_elements('{"elements": [{"label": "red_buoy"}, {"label": ""}]}') == [
         {'label': 'red_buoy'}]
+
+
+def test_detections_past_the_zed_range_are_dropped():
+    fov = cfg()['fov']
+    near = ('red_pole_buoy', 1.0, np.array([19.0, 3.0, 0.2]), np.ones(3))
+    far = ('red_pole_buoy', 1.0, np.array([30.5, 1.0, 0.0]), np.ones(3))
+    assert sb.in_range([near, far], fov['range']) == [near]
