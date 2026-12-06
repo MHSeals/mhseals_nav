@@ -28,10 +28,12 @@ T2:
     kind: velocity
     state: {topic: /command_mux/state, field: input, driving: manual, held: [hold, rc]}
   ros:
-    # ros2 launch ARGS in the container: the default layers but drive (astro up drive starts it; astro up mapping
-    # the optional mapping), the sim's bridge on crane's port. Nav arguments (crane sim up --nav NAME:=VALUE) are
-    # appended as given.
-    launch: mhseals_nav bringup.launch.py layers:=sensors,localization,perception,navigation role:=boat_computer,camera_host robot:=sim deps:=false ros_port:={port}
+    # ros2 launch ARGS in the container: the default layers plus drive with its speed controller (what astro up
+    # drive --with controller starts), so tasks (run_task needs the command mux), Nav2 (its layer needs drive) and
+    # the window keys (teleop above) work as soon as the sim is up; astro up drive then finds it running and uses it.
+    # astro up mapping starts the optional mapping. The sim's bridge runs on crane's port. Nav arguments
+    # (crane sim up --nav NAME:=VALUE) are appended as given.
+    launch: mhseals_nav bringup.launch.py layers:=sensors,localization,perception,drive,navigation role:=boat_computer,camera_host robot:=sim deps:=false controller:=true ros_port:={port}
     container: sim_up_ros
     label: sim_up=1
     ip: 127.0.0.1
@@ -68,14 +70,14 @@ T2:
              '{home}/.config/astro:/home/roboboat/.config/astro']
     dirs: ['{home}/.config/mhseals', '{home}/.config/astro', '{dock}/bags/sim']
   # What crane sim status suggests next, while the sim runs and once it is down.
-  next_up: ['astro on sim', 'astro up drive',
+  next_up: ['astro on sim',
             'astro rec start ... ; astro test ... ; astro trial ...   (astro sim down when done)']
   next_down: ['astro sim up']
 T1:
   ros:
     # The T1 twin publishes the raw sensor topics itself: no sensors or perception layer. sensors: the real EKFs
-    # run on them; truth: the twin's odometry, no EKFs.
+    # run on them; truth: the twin's odometry, no EKFs. Both start drive with its controller, as T2 does.
     launch:
-      sensors: mhseals_nav bringup.launch.py layers:=localization,navigation role:=boat_computer robot:=sim deps:=false
-      truth: mhseals_nav bringup.launch.py layers:=navigation role:=boat_computer robot:=sim deps:=false
+      sensors: mhseals_nav bringup.launch.py layers:=localization,drive,navigation role:=boat_computer robot:=sim deps:=false controller:=true
+      truth: mhseals_nav bringup.launch.py layers:=drive,navigation role:=boat_computer robot:=sim deps:=false controller:=true
     ready_nodes: {sensors: [ekf_local, bt_navigator], truth: [bt_navigator]}

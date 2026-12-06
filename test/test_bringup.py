@@ -57,16 +57,32 @@ def test_every_device_argument_is_a_layers_argument(harness):  # noqa: F811
 
 def test_cranes_sim_stack_launches_layers_bringup_plans(harness):  # noqa: F811
     """config/crane/mhseals.yaml (crane_ml's sim stack): each launch line plans on its roles, and every other
-    argument it passes is declared by one of the layers it starts."""
+    argument it passes is declared by one of the layers it starts (a layer in another package, drive in
+    mhseals_hardware, declares the arguments of its `with` options in config/layers.yaml)."""
     import yaml
     stack = yaml.safe_load((ROOT / 'config/crane/mhseals.yaml').read_text())
+    registry = yaml.safe_load((ROOT / 'config/layers.yaml').read_text())['stacks']
     ros = stack['T2']['ros']
     for line in [ros['launch'], *ros['restart']['nav']['start'], *stack['T1']['ros']['launch'].values()]:
         words = dict(w.split(':=', 1) for w in line.replace('{args}', '').split() if ':=' in w)
         planned = plan(words.pop('layers'), words.pop('role'), words.pop('robot'), words.pop('deps') == 'true')
         declared = {name for _, package, file, _ in planned if package == 'mhseals_nav'
                     for name in harness.declared(file)}
+        declared |= {option.split(':=', 1)[0] for layer, _, _, _ in planned
+                     for option in (registry.get(layer, {}).get('with') or {}).values()}
         assert set(words) <= declared, line
+
+
+def test_cranes_sim_stack_starts_drive_with_its_controller():
+    """run_task needs drive's command mux, Nav2's layer needs drive, and crane's window keys go through the
+    speed controller: every launch line of crane's sim stack that starts navigation starts drive with it."""
+    import yaml
+    stack = yaml.safe_load((ROOT / 'config/crane/mhseals.yaml').read_text())
+    lines = [stack['T2']['ros']['launch'], *stack['T1']['ros']['launch'].values()]
+    for line in lines:
+        words = dict(w.split(':=', 1) for w in line.split() if ':=' in w)
+        assert 'drive' in words['layers'].split(','), line
+        assert words.get('controller') == 'true', line
 
 def test_bringup_includes_each_layer_once_and_an_argument_given_wins(harness):  # noqa: F811
     found = [included(r) for r in harness.run('bringup.launch.py', layers='localization',
