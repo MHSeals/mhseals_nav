@@ -49,7 +49,11 @@ controller_server:
       angular_dist_threshold: 0.8           # rad between boat heading and path heading
       angular_disengage_threshold: 0.3925   # Nav2 default (pi/8): the shim hands back to MPPI below this
       rotate_to_heading_once: true
-      closed_loop: true                     # Nav2 default: each turn step builds on the measured yaw rate
+      # Open loop: each turn step builds on the last command, not the measured yaw rate. Closed loop, a
+      # step is max_angular_accel x 0.1 s from the measured rate: at the measured nav2_limits az 0.05 that
+      # is 0.005 rad/s, under what the hull answers, so the turn never builds (crane sim 12-06: 30 s at
+      # +8..+11 deg with the command 0.005 under the measured rate each cycle). lake.yaml has the same.
+      closed_loop: false
       forward_sampling_distance: 0.5
       simulate_ahead_time: 1.0
       # Inside the active goal checker's xy tolerance (Jazzy 1.3.13 copies it into the shim's
@@ -93,6 +97,15 @@ controller_server:
       transform_tolerance: 0.2
       retry_attempt_limit: 2
       enforce_path_inversion: false
+      # MPPI starts each cycle from its last command instead of the measured velocity. From the measured
+      # velocity, at the measured nav2_limits accelerations (az 0.05 = 0.005 rad/s per 0.1 s step, against
+      # wz_std 0.137) every sample is clamped to a +-0.005 random walk around the measured yaw rate: none
+      # can stop a 0.13 rad/s turn within the horizon, so MPPI keeps the rate. Crane sim 12-06 (dark W15,
+      # nav_channel seed 0): braking was the cheaper trajectory on every cycle (TwirlingCritic, PathAngleCritic)
+      # but no sample braked, and the boat swung 80-130 deg past each leg heading for 300 s; open loop: on
+      # the leg in 10 s, within 10 deg, nav_channel passed. The nav2_limits ramps assume the controller
+      # builds on its own command (fit.py: v / (ramp_lags lag)); position feedback still closes the loop.
+      open_loop: true
       visualize: false          # a preset turns it on: /trajectories (candidates, optimal) for RViz
       TrajectoryVisualizer:     # what visualize publishes: every Nth candidate, every Nth point along each
         trajectory_step: 5

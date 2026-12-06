@@ -17,6 +17,7 @@ controller_server:
     FollowPath:
       visualize: true               # /trajectories for RViz
       closed_loop: false            # sim T1: at the measured az 0.05 the turn built on a ~0 measured rate stalled at 0.022 rad/s
+      open_loop: false              # the base's open loop is for the measured (lag-rule) accelerations; lake states its own, as tested 11-28
       rotate_to_goal_heading: false # no in-place spin at each goal; GoalAngleCritic still steers to the yaw
       vx_max: 0.4                   # the fastest clean course: sim T1 1.3.12 seed 1 (these accelerations), the full course 0 Optimizer fail at 0.4 (144 s), 6-11 per run at 0.47 and 0.55 (gate clearance down to 0.15 m); owner asked ~2x of the 0.29 cruise
       vx_min: -0.05                 # -0.1: barely reverse (prop wash, no rear view)
