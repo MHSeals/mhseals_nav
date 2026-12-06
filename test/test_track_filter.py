@@ -648,3 +648,28 @@ def test_a_coasting_static_buoy_does_not_take_a_detection_metres_away():
     run(f, lambda t: [ob('green_pole_buoy', 4.0, 3.0)], 0.5, start=t, pose_at=pose_at)
     assert any(tr is pole for tr in f.all)
     assert pole.x[:2] == pytest.approx([8.0, -3.0], abs=0.2)
+
+
+def test_a_far_observation_does_not_drag_a_passed_track_behind_the_camera():
+    # crane sim 12-06, nav channel: gate 1's red pole (3.3, 1.1) is confirmed, then the boat passes
+    # it and looks on along +x; gate 2's red pole at (30.9, 1.0) is seen at ~27 m, on a bearing a
+    # few degrees from the passed pole's. Its radial sigma (depth_k rho^2) is ~15 m there, so the
+    # pole behind would gate; it must keep its place and the far pole get its own track.
+    f = TrackFilter(CFG)
+    t = run(f, lambda t: [ob('red_pole_buoy', 3.3, 1.1)], 2.0)
+    (gate1,) = f.tracks
+
+    def past(t, frame_id):
+        return np.eye(3), np.array([4.4, 0.0, 0.0])
+    run(f, lambda t: [ob('red_pole_buoy', 30.9 - 4.4, 1.0)], 3.0, start=t, pose_at=past)
+    assert f.tracks[0] is gate1 and gate1.x[0] == pytest.approx(3.3, abs=0.05)
+    far = [tr for tr in f.tracks if tr is not gate1]
+    assert len(far) == 1 and far[0].x[0] == pytest.approx(30.9, abs=0.1)
+
+
+def test_a_track_in_view_still_takes_its_observation_at_the_image_edge():
+    f = TrackFilter(CFG)
+    edge = f.cfg['fov']['hfov'] / 2 + math.radians(5)   # just outside hfov/2
+    xy = (4.0 * math.cos(edge), 4.0 * math.sin(edge))
+    run(f, lambda t: [ob('red_buoy', *xy)], 2.0)
+    assert len(f.tracks) == 1 and f.tracks[0].hits >= 2.0 * RATE - 1

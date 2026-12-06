@@ -18,6 +18,10 @@
     gate_chi2_id: 13.8
     gate_chi2_v: 13.3
     group_match: false
+    # A confirmed STATIC track takes observations only while it is within hfov/2 + this of the camera's
+    # axis (any range): with depth_k's radial sigma (18 m at 30 m) a far pole otherwise gated on
+    # a passed pole behind the boat and dragged it out along the bearing (track_filter.in_view).
+    assoc_fov_margin_deg: 10.0
     # exclusion_chi2: a leftover inside this looser gate of a track starts no candidate.
     # min_range_m: an observation nearer the camera (planar) than this updates a track but
     # starts none. 11-01 at the dock, the detections under 2 m were false (red_buoy boxes

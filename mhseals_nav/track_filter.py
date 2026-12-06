@@ -340,6 +340,9 @@ class TrackFilter:
                     continue
                 if owner is not None and track is not owner:
                     continue        # its lidar returns are another track's object
+                if track.confirmed and track.motion == MOTION_STATIC and \
+                        not self.in_view(R, p, frame, track.x[:2]):
+                    continue        # a fixed object behind or beside the camera: not what it saw
                 gate = self._innovation(track, z, Rz, vel)
                 d2 = self._static_d2(track, gate, Rz)
                 d2s.append((i, k, d2))
@@ -657,6 +660,24 @@ class TrackFilter:
         self.next_id += 1
         self.all.append(track)
         return track
+
+    def in_view(self, R, p, frame, xy):
+        """Whether xy lies within the camera's hfov/2 plus ``assoc_fov_margin_deg``, at any range.
+
+        The gate pass skips a confirmed STATIC track outside it. The radial term (depth_k rho^2: 18 m at
+        30 m) otherwise lets a far observation gate on a track that lies along the same bearing
+        behind the camera, and each update drags that track out along the ray (crane sim 12-06:
+        gate 1's red pole, passed and behind the boat, was pulled 3 -> 40 m out by gate 2's red
+        pole seen at 26-30 m, and paired with gate 1's green as a phantom gate 2). The margin is
+        for the heading noise (heading_sigma_deg) at the edge of the image.
+        """
+        forward = R[:, 2] if 'optical' in frame else R[:, 0]
+        offset = np.asarray(xy) - p[:2]
+        if float(np.hypot(*offset)) < 1e-3 or not np.any(forward[:2]):
+            return True
+        bearing = wrap(math.atan2(offset[1], offset[0]) - math.atan2(forward[1], forward[0]))
+        return abs(bearing) <= self.cfg['fov']['hfov'] / 2 + \
+            math.radians(self.cfg.get('assoc_fov_margin_deg', 10.0))
 
     def in_fov(self, R, p, frame, xy):
         """Return whether xy is in the backend FOV and range; optical frames look along z."""
