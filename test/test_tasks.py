@@ -309,6 +309,16 @@ def test_nav_channel_crosses_both_gates():
                      for p in [(5.5, 0.0), (7 + EXIT, 0.0), (11.5, 0.0), (13 + EXIT, 0.0)]]
 
 
+def test_nav_channel_chains_a_second_gate_at_the_handbook_spacing():
+    # Final handbook 3.2.1: gate 2 stands up to 100 ft (30.48 m) past gate 1 (crane 12-06, seed 0:
+    # 27.8 m), past the generic 25 m next-gate horizon.
+    world = World('nav_channel', params('nav_channel'))
+    world.state['objects'] = gate(7, 0, 2.2) + gate(7 + 30.4, 0, 2.2)
+    assert world.run() == 'SUCCESS'
+    assert world.names() == ['gate_cleared', 'gate_cleared']
+    assert len(world.goals) == 1 and world.goals[0].route[-1][:2] == pytest.approx((37.4 + EXIT, 0))
+
+
 def test_nav_channel_searches_ahead_for_the_second_gate():
     world = World('nav_channel', params('nav_channel'))
     world.state['objects'] = gate(7, 0, 3)

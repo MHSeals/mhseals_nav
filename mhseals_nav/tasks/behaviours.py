@@ -449,7 +449,8 @@ class GateRun(Driver):
     with ``toward`` (a label) each gate is crossed toward the nearest such object.
     ``red_side`` (port, starboard) fixes the way through each gate by its colour
     order, so a gate crossed the wrong way never counts; ``any`` takes either.
-    ``corner_side`` (m) is when a turn between gates gets a mid-point, and
+    The next gate is the nearest uncleared one ahead within ``next_horizon`` m of the last
+    gate (or the boat). ``corner_side`` (m) is when a turn between gates gets a mid-point, and
     ``exit_after`` (m) how far past each gate the route goes on (geometry.chain).
     A route Nav2 calls done short of the crossing (its goal checker passes the exit
     within tolerance), or gives up on past the gate's lead-in, is sent again
@@ -464,7 +465,7 @@ class GateRun(Driver):
                  max_width=8.0, min_width=1.0, near=None, radius=None, lookahead=3,
                  replan=0.7, retries=2, exclude=(), toward=None, red_side='any',
                  first_radius=None, exclude_radius=None, spread=None, corner_side=None,
-                 next_search=None, retry_past=1.0):
+                 next_search=None, retry_past=1.0, next_horizon=25.0):
         super().__init__(name, reads=((near,) if near else ()) + tuple(exclude),
                          writes=(key,))
         if red_side not in ('port', 'starboard', 'any'):
@@ -476,6 +477,7 @@ class GateRun(Driver):
         self.near, self.radius, self.lookahead = near, radius, lookahead
         self.replan, self.retries, self.corner_side = replan, retries, corner_side
         self.exit_after, self.next_search, self.retry_past = exit_after, next_search, retry_past
+        self.next_horizon = next_horizon
 
     def initialise(self):
         super().initialise()
@@ -530,7 +532,8 @@ class GateRun(Driver):
                             if math.dist(g[:2], origin[:2]) <= self.first_radius),
                            key=lambda g: math.dist(g[:2], origin[:2]), default=None)
             else:
-                gate = geometry.next_gate(gates, origin, self.cleared + plan, direction)
+                gate = geometry.next_gate(gates, origin, self.cleared + plan, direction,
+                                          horizon=self.next_horizon)
             if gate is None:
                 break
             plan.append(gate)

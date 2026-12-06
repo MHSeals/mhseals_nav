@@ -36,7 +36,8 @@ def gate_options(params):
     spread = search.load_config(params.get('search'))['scan_spread_deg']
     return {'first_radius': params['first_gate_radius'], 'spread': math.radians(spread),
             'corner_side': params['corner_side'], 'exit_after': gate_exit(params['gate_margin']),
-            'retry_past': params['gate_retry_past']}
+            'retry_past': params['gate_retry_past'],
+            'next_horizon': params.get('next_gate_horizon', 25.0)}
 
 
 def approached(task, build):

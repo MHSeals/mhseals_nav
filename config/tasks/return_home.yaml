@@ -5,6 +5,7 @@ home_radius: 8.0        # m; only black pairs this close to home are the home ga
 max_gate_width: 4.0
 search_distance: 6.0
 first_gate_radius: 30.0 # m; the task's first gate is the nearest within this, any way
+next_gate_horizon: 32.0  # m; the other entry gate stands 25-100 ft (7.6-30.5 m) on (final handbook §3.2.1), + margin
 corner_side: 1.0        # m the next gate lies to the side before the route gets a mid-point
 gate_margin: 0.57       # m the exit lies past each gate beyond half the hull (hull.yaml)
 gate_retry_past: 0.5     # m further past the gate per retry when Nav2 ends the route short of the crossing; less: the dock is near (exit at most 2.1 m)
