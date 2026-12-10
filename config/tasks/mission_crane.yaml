@@ -1,3 +1,5 @@
+# 2025 COURSE ONLY: crane's default world is roboboat_2026; for it use mission_2026.yaml
+# (its fixed approaches and search area are wrong anywhere else and the boat circles).
 # The whole run on crane_ml's roboboat_2025 course (Tools/RoboBoat/courses), whose
 # frame is the start pose: approaches are its task areas, as a team would take them
 # from the day's layout. Run: run_task --task mission --params <this file>.

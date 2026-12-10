@@ -39,7 +39,7 @@ T2:
     ip: 127.0.0.1
     port_base: 10000                          # the ROS-TCP endpoint: port_base + ROS_DOMAIN_ID
     endpoint_s: 60
-    ready_nodes: [ekf_local, bt_navigator]
+    ready_nodes: [ekf_local, bt_navigator, command_mux, calibrated_velocity_controller]   # nav and drive: tasks and the keys need both
     ready_s: 120                              # crane sim restart ros: how long to wait for ready_nodes
     # crane sim restart nav: the navigation layer alone, in the running container, so new nav2_limits in the state
     # take effect. {match} is a regex over the nav nodes' `__node:=NAME` launch argument (exact names, so never the
@@ -80,4 +80,4 @@ T1:
     launch:
       sensors: mhseals_nav bringup.launch.py layers:=localization,drive,navigation role:=boat_computer robot:=sim deps:=false controller:=true
       truth: mhseals_nav bringup.launch.py layers:=drive,navigation role:=boat_computer robot:=sim deps:=false controller:=true
-    ready_nodes: {sensors: [ekf_local, bt_navigator], truth: [bt_navigator]}
+    ready_nodes: {sensors: [ekf_local, bt_navigator, command_mux, calibrated_velocity_controller], truth: [bt_navigator, command_mux, calibrated_velocity_controller]}

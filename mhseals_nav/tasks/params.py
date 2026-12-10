@@ -15,6 +15,22 @@ def config_path(name):
     return str(layers.config_path('tasks', name))
 
 
+def resolve(path):
+    """Return a --params path as given when it exists, else the package's file it names.
+
+    ``config/tasks/mission_2026.yaml`` is read from the package wherever run_task starts (the
+    help's examples are written that way), and a bare ``mission_2026.yaml`` from config/tasks/.
+    """
+    given = Path(path).expanduser()
+    if given.is_absolute() or given.exists():
+        return str(given)
+    for candidate in (layers.package_path(path), Path(config_path(path))):
+        if candidate.exists():
+            return str(candidate)
+    raise FileNotFoundError(f'{path}: not here, in the package ({layers.package_path()}) '
+                            'or in its config/tasks/')
+
+
 def load_params(task, path=None, profile=None):
     """Load a task's YAML; for the mission, each task's own YAML under its name.
 
@@ -26,7 +42,7 @@ def load_params(task, path=None, profile=None):
     keys the mission already has. A ``timeslot`` {slot_s, setup_reserve_s} sets the
     run's ``timeout`` (the run budget): what the slot leaves once set-up is kept back.
     """
-    params = read(path or config_path(f'{task}.yaml'))
+    params = read(resolve(path) if path else config_path(f'{task}.yaml'))
     if task != 'mission' and 'tasks' in params:
         return from_mission(task, load_params('mission', path, profile))
     if task == 'mission':
