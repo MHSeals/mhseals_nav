@@ -12,10 +12,10 @@ Windows: the simulator installs (below), but the team stack needs Linux or WSL2.
 **The simulator (crane)** is the prebuilt player plus the `crane` command. You don't need Unity or a clone:
 
 ```bash
-curl -fsSL https://github.com/1unarzDev/crane_sim/releases/download/v0.3.0/install.sh | bash -s -- --release --version 0.3.0
+curl -fsSL https://github.com/1unarzDev/crane_sim/releases/download/v0.3.1/install.sh | bash -s -- --release --version 0.3.1
 ```
 
-On Windows (PowerShell): `$env:CRANE_VERSION='0.3.0'; irm https://github.com/1unarzDev/crane_sim/releases/download/v0.3.0/install.ps1 | iex`
+On Windows (PowerShell): `$env:CRANE_VERSION='0.3.1'; irm https://github.com/1unarzDev/crane_sim/releases/download/v0.3.1/install.ps1 | iex`
 
 **The team's software (astro)** is the workspace container, the `astro` command, and our repos (this one,
 mhseals_hardware, tether):
@@ -95,14 +95,13 @@ both command `/cmd_vel_effort`.
 
 ```bash
 astro on sim 'pkill -INT -f "[c]alibrated_velocity_controller"'
-astro on sim 'cd ~/roboboat_ws/src/hydroid && hydroid check --vehicle descriptions/omni_boat'
-astro on sim 'cd ~/roboboat_ws/src/hydroid && hydroid run quick --vehicle descriptions/omni_boat'   # about 10 min
+astro hydroid check        # the boat it found (the profile's HYDROID_VEHICLE) and the topics it needs
+astro hydroid run quick    # about 10 min
 crane sim restart ros      # the controller back
 ```
 
 It writes a card (what it found, in plain words) and an astro result. Today `astro apply` of that result writes the
-decoupling and the speed limits. The drift trim it reports (the boat creeping at rest) is reported but not applied
-yet.
+decoupling and the speed limits. A drift at rest (a trim) is reported but not applied yet.
 
 ## When something is off
 
