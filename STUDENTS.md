@@ -45,7 +45,7 @@ The sim runs on a private ROS domain on this machine only, so it can never reach
 ```bash
 astro task --task nav_channel --params config/tasks/mission_2026.yaml
 astro task --task mission --params config/tasks/mission_2026.yaml      # the whole run, about 12 min
-crane sim reset            # put the boat back at the start between runs (stop the task first)
+astro sim reset            # put the boat back at the start between runs (stop the task first)
 ```
 
 Use `mission_2026.yaml`: the sim builds the **2026** course. `mission_crane.yaml` is for the old 2025 course. On
@@ -56,14 +56,14 @@ the 2026 course its fixed positions are wrong and the boat circles looking for b
 | You change | File | Takes effect |
 | --- | --- | --- |
 | How Nav2 drives to a goal: recoveries, replanning | `behavior_trees/nav_to_pose.xml` (BehaviorTree.CPP XML) | The next goal: just run the task again |
-| Nav2 tuning: speeds, inflation, controller | `config/nav2_params.yaml` | After `crane sim restart nav` |
+| Nav2 tuning: speeds, inflation, controller | `config/nav2_params.yaml` | After `astro sim restart nav` |
 | What a task does: its steps, searches, gates | `mhseals_nav/tasks/trees/*.py` (py_trees) and `config/tasks/<task>.yaml` | The next `astro task` |
 | One setting for one run | `astro task --task nav_channel --set KEY=VALUE` | That run |
 
 Try these:
 1. In `nav_to_pose.xml`, cut the number of recoveries and run `nav_channel`. Does it still get through when it
    clips a buoy?
-2. In `nav2_params.yaml`, halve the controller's max speed, then `crane sim restart nav`, then run `nav_channel`
+2. In `nav2_params.yaml`, halve the controller's max speed, then `astro sim restart nav`, then run `nav_channel`
    again and compare the time.
 3. In `config/tasks/nav_channel.yaml`, change how far it searches before giving up.
 
@@ -80,7 +80,7 @@ astro tether show                      # the pin map: names, board pins, kinds
 astro tether check                     # can every pin be driven here, and who holds each
 astro tether free                      # stop the drive layer, which holds the thrusters
 astro tether test thruster_fl 1700 5   # one thruster at 1700 us for 5 s: the sim boat turns
-crane sim restart ros                  # bring the drive layer back
+astro sim restart ros                  # bring the drive layer back
 ```
 
 Only one program holds a pin at a time. "held by thruster_pwm_node" means the drive layer is running. That's the
@@ -97,7 +97,7 @@ both command `/cmd_vel_effort`.
 astro on sim 'pkill -INT -f "[c]alibrated_velocity_controller"'
 astro hydroid check        # the boat it found (the profile's HYDROID_VEHICLE) and the topics it needs
 astro hydroid run quick    # about 10 min
-crane sim restart ros      # the controller back
+astro sim restart ros      # the controller back
 ```
 
 It writes a card (what it found, in plain words) and an astro result. Today `astro apply` of that result writes the
@@ -106,7 +106,7 @@ decoupling and the speed limits. A drift at rest (a trim) is reported but not ap
 ## When something is off
 
 - `crane sim status` shows what's running and where the logs are. `crane sim logs` shows the errors.
-- The boat is far off the course, or the odometry looks wrong: stop the task, then `crane sim reset`. If that
+- The boat is far off the course, or the odometry looks wrong: stop the task, then `astro sim reset`. If that
   doesn't fix it, run `astro sim down` then `astro sim up`.
 - `astro task` refuses ("a human had control"): the mux is on manual or hold. Release the keys, or check
   `astro status`.
