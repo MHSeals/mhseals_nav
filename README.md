@@ -28,7 +28,7 @@ ros2 launch mhseals_nav bringup.launch.py layers:=drive   # by hand: drive and w
 ```
 
 By hand, `deps:=false` starts only the named layers. In the sim (`astro use sim`) the same commands run against
-crane_ml's simulator, which runs this package's layers from [`config/crane/mhseals.yaml`](config/crane/mhseals.yaml)
+crane's simulator, which runs this package's layers from [`config/crane/mhseals.yaml`](config/crane/mhseals.yaml)
 once crane is pointed at it (`stacks: [~/astro_dock/src/mhseals_nav/config/crane]` in `~/.config/crane/crane.yaml`). The remote control always takes over from software through drive's command mux.
 
 ### Tasks

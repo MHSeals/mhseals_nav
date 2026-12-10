@@ -1,7 +1,7 @@
-# crane_ml's simulator with this team's software beside it, run as on the boat: crane sim up --stack mhseals.
+# crane's simulator with this team's software beside it, run as on the boat: crane sim up --stack mhseals.
 # crane finds this file on its stack path (CRANE_STACKS, or stacks: in ~/.config/crane/crane.yaml naming this
 # directory); auto picks it when the astro_dock checkout below is here. Its T2 and T1 sections lay over the boat
-# domain's tiers.T2 and tiers.T1.sim (crane_ml crane/sim/stacks.py).
+# domain's tiers.T2 and tiers.T1.sim (crane's crane/sim/stacks.py).
 about: "the team's software in astro_dock's container, as on the boat (mhseals_nav bringup.launch.py)"
 domains: [boat]
 T2:
