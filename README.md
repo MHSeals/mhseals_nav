@@ -1,5 +1,7 @@
 # mhseals_nav
 
+**New here?** [STUDENTS.md](STUDENTS.md) gets you from nothing to the boat running its tasks in the simulator.
+
 ### Overview
 
 The boat's autonomy: localization (MAVROS and two EKFs), perception (camera and lidar objects), Nav2 and the RoboBoat
