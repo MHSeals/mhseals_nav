@@ -509,8 +509,24 @@ class TaskRunner(Node):
         if self.check_mux():
             return
         if self.host.started is None and self.now() == 0:  # waiting for /clock
+            self.say_waiting('/clock (is the sim running, on this ROS_DOMAIN_ID?)')
             return
-        self.host.tick(self.pose())
+        pose = self.pose()
+        if self.host.started is None:
+            if pose is None:
+                self.say_waiting(f'a pose ({self.frame} -> base_link in TF)')
+            elif not self.host.navigator.ready():
+                self.say_waiting('Nav2 navigate_to_pose (bt_navigator up? sim: '
+                                 'astro sim restart nav)')
+        self.host.tick(pose)
+
+    def say_waiting(self, what, every=10.0):
+        """Warn every EVERY s (wall) while a run not yet started waits for WHAT."""
+        now = time.monotonic()
+        if now - self.born >= every and now - getattr(self, 'said_waiting', 0.0) >= every:
+            self.said_waiting = now
+            waited = now - self.born
+            self.get_logger().warning(f'not started after {waited:.0f} s: waiting for {what}')
 
     def settle(self):
         """Spin until Nav2 holds no goal of this run, at most ``exit_settle_s`` (wall).
