@@ -212,13 +212,16 @@ def smear_enabled():
 
 
 def sim_bridge(context):
-    """The Unity ROS-TCP endpoint, and lidar_smear when config/lidar.yaml asks for it."""
+    """The Unity ROS-TCP endpoint, the thruster pin relay, and lidar_smear when config/lidar.yaml asks for it."""
     smear = smear_enabled()
     endpoint = Node(package='ros_tcp_endpoint', executable='default_server_endpoint', output='screen',
                     parameters=[endpoint_configuration.from_launch(context).unity_parameters],
                     remappings=[('/points', '/points/instant')] if smear else [])
-    return [endpoint, *([Node(package='mhseals_nav', executable='lidar_smear', output='screen')]
-                        if smear else [])]
+    # The thrusters' virtual pins as the sim's pulses while drive is down (astro tether test thrusters ...).
+    relay = Node(package='mhseals_hardware', executable='sim_pins_relay', output='screen',
+                 parameters=[{'use_sim_time': boolean(value(context, 'sim'))}])
+    return [endpoint, relay, *([Node(package='mhseals_nav', executable='lidar_smear', output='screen')]
+                               if smear else [])]
 
 
 def nodes(context):
