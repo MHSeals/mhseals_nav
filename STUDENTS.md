@@ -12,10 +12,10 @@ Windows: the simulator installs (below), but the team stack needs Linux or WSL2.
 **The simulator (crane)** is the prebuilt player plus the `crane` command. You don't need Unity or a clone:
 
 ```bash
-curl -fsSL https://github.com/1unarzDev/crane_sim/releases/download/v0.3.3/install.sh | bash -s -- --release --version 0.3.3
+curl -fsSL https://github.com/1unarzDev/crane_sim/releases/download/v0.3.5/install.sh | bash -s -- --release --version 0.3.5
 ```
 
-On Windows (PowerShell): `$env:CRANE_VERSION='0.3.3'; irm https://github.com/1unarzDev/crane_sim/releases/download/v0.3.3/install.ps1 | iex`
+On Windows (PowerShell): `$env:CRANE_VERSION='0.3.5'; irm https://github.com/1unarzDev/crane_sim/releases/download/v0.3.5/install.ps1 | iex`
 
 **The team's software (astro)** is the workspace container, the `astro` command, and our repos (this one,
 mhseals_hardware, tether):
