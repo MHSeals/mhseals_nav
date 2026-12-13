@@ -125,7 +125,7 @@ def backend():
 
 
 def test_node_publishes_fresh_frames_and_drops_stale_and_reordered(backend):
-    backend.camera_info(SimpleNamespace(width=640, height=360))
+    backend.camera_info(SimpleNamespace(width=1280, height=720))   # HD720 published as grabbed
     assert backend.camera_size == (1280, 720)
     now = int(time.time())
     backend.publish_packet(packet(zed_object(), sec=now - 30))  # stale
