@@ -1,0 +1,36 @@
+# What `astro status` shows, one row per part of the boat (astro.status_file in the roboboat profile).
+# Each row: ok / warn / fail / off and why. hz: below it warns, below half fails (0: any message is enough).
+# show: fields printed (dotted paths; json: true reads a JSON String). warn/fail: {field: value or [values]}.
+items:
+  # --- sensors -------------------------------------------------------------------------------------
+  - {name: camera, group: sensors, topic: /front_camera/camera_info, hz: 10, show: [width, height]}
+  - {name: lidar, group: sensors, topic: /points, hz: 8, show: [width]}
+  - {name: imu, group: sensors, topic: /mavros/imu/data, hz: 20}
+  - {name: mag, group: sensors, topic: /mavros/imu/mag, hz: 5}
+  - {name: gps, group: sensors, topic: /mavros/gpsstatus/gps1/raw, hz: 1,
+     show: [fix_type, satellites_visible, h_acc], warn: {fix_type: [3, 4, 5]}, fail: {fix_type: [0, 1, 2]}}
+  - {name: rtk, group: sensors, topic: /rtk/status, hz: 0, json: true, stale_s: 30}
+  - {name: battery, group: sensors, topic: /mavros/battery, hz: 0.5, show: [voltage]}
+  # --- localization: heading_guard says whether the compass is trusted (thruster current bends the field) ---
+  - {name: heading, group: localization, topic: /localization/heading_guard, hz: 0, json: true,
+     show: [trusted, reason, field_ratio, offset_deg, aid_deg, aid_bins], warn: {trusted: false}}
+  - {name: odom local, group: localization, topic: /odom/local, hz: 10,
+     show: [twist.twist.linear.x, twist.twist.linear.y, twist.twist.angular.z]}
+  - {name: odom global, group: localization, topic: /odom/global, hz: 5,
+     show: [pose.pose.position.x, pose.pose.position.y]}
+  # --- perception and mapping ---------------------------------------------------------------------
+  - {name: detections, group: perception, topic: /perception/observations, hz: 2, show: [len(observations)]}
+  - {name: tracks, group: perception, topic: /perception/tracks, hz: 2, show: [len(tracks)]}
+  - {name: costmap, group: perception, topic: /perception/published_footprint, hz: 1}
+  - {name: overlay, group: perception, topic: /perception/overlay/compressed, hz: 0}
+  - {name: mapping, group: perception, topic: /mapData, hz: 0}
+  # --- navigation and drive -----------------------------------------------------------------------
+  - {name: nav2, group: navigation, topic: /local_costmap/published_footprint, hz: 1}
+  - {name: plan, group: navigation, topic: /plan, hz: 0}
+  - {name: mux, group: drive, topic: /command_mux/state, hz: 0, json: true, show: [input, hold]}
+  - {name: thrusters, group: drive, topic: /thruster_pwm_node/status, hz: 0, json: true,
+     show: [power, estop], fail: {estop: [true, 'cut']}}
+  - {name: pwm, group: drive, topic: /thrusters/pwm, hz: 10}
+  # --- the task the boat is doing: task > stage > phase > behaviour ---------------------------------
+  - {name: task, group: task, topic: /task/status, hz: 0, json: true,
+     show: [task, status, stage, phase, behaviour, elapsed, remaining]}
