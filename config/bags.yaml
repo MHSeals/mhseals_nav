@@ -1,5 +1,10 @@
 # Bag presets for `astro rec start [preset]` (astro reads this file through the vessel profile's
-# astro.bags). presets: name -> topic list, or `all` (every topic but those matching `exclude`).
+# astro.bags). presets: name -> topic list, or `all` (every topic but those matching `exclude`);
+# {topics, host} records on that computer (its own disk, nothing over the boat's network);
+# {with: [presets]} records several at once, each where it says.
+# Bags are written in 60 s pieces with zstd chunks, so `astro rec sync` on the laptop copies each finished
+# piece while the recording goes on.
+record: {split_s: 60, storage_preset: zstd_fast}
 presets:
   # Control and state: what the characterization tests and the day log need. Small enough for hours.
   lean: [/events, /tf, /tf_static,
@@ -28,6 +33,13 @@ presets:
         /perception/tracks, /perception/observations, /perception/track_grid, /rosout,
         /navigate_through_poses/_action/feedback, /navigate_through_poses/_action/status,
         /navigate_to_pose/_action/feedback, /navigate_to_pose/_action/status]
+  # The camera and lidar, recorded on the Jetson: full-rate compressed colour image, the cloud, the
+  # detection overlay. About 3 MB/s.
+  sensors: {host: camera_host, topics: [/events, /tf, /tf_static,
+            /front/zed_node/rgb/color/rect/image/compressed, /front/zed_node/rgb/color/rect/camera_info,
+            /points, /perception/overlay/compressed, /front/zed_node/obj_det/objects]}
+  # A day on the water: nav here plus sensors on the Jetson. astro rec start field LABEL / astro rec stop.
+  field: {with: [nav, sensors]}
   # Everything but images and point clouds (the radio and disk can't take them for long).
   all: all
 exclude: 'image|points|point_cloud|depth|disparity|confidence|compressed|camera_info'
