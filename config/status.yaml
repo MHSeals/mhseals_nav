@@ -1,36 +1,42 @@
 # What `astro status` shows, one row per part of the boat (astro.status_file in the roboboat profile).
 # Each row: ok / warn / fail / off and why. hz: below it warns, below half fails (0: any message is enough).
 # show: fields printed (dotted paths; json: true reads a JSON String). warn/fail: {field: value or [values]}.
+# format: how the row reads ({path|filter}; parts with no value are left out). sim: false = the simulator has none.
 items:
   # --- sensors -------------------------------------------------------------------------------------
-  - {name: camera, group: sensors, topic: /front_camera/camera_info, hz: 10, show: [width, height]}
-  - {name: lidar, group: sensors, topic: /points, hz: 8, show: [width]}
-  - {name: imu, group: sensors, topic: /mavros/imu/data, hz: 20}
-  - {name: mag, group: sensors, topic: /mavros/imu/mag, hz: 5}
+  - {name: camera, group: sensors, topic: /front_camera/camera_info, hz: 10, format: '{width}x{height}'}
+  - {name: lidar, group: sensors, topic: /points, hz: 8, format: '{width} points'}
+  - {name: imu, group: sensors, topic: /mavros/imu/data, hz: 20, sim: false}
+  - {name: mag, group: sensors, topic: /mavros/imu/mag, hz: 5, sim: false}
   - {name: gps, group: sensors, topic: /mavros/gpsstatus/gps1/raw, hz: 1,
-     show: [fix_type, satellites_visible, h_acc], warn: {fix_type: [3, 4, 5]}, fail: {fix_type: [0, 1, 2]}}
-  - {name: rtk, group: sensors, topic: /rtk/status, hz: 0, json: true, stale_s: 30}
-  - {name: battery, group: sensors, topic: /mavros/battery, hz: 0.5, show: [voltage]}
+     format: 'fix {fix_type|map:0=none,1=none,2=2D,3=3D,4=DGPS,5=RTK float,6=RTK fixed} · {satellites_visible} sats · ±{h_acc} mm',
+     warn: {fix_type: [3, 4, 5]}, fail: {fix_type: [0, 1, 2]}, sim: false}
+  - {name: rtk, group: sensors, topic: /rtk/status, hz: 0, json: true, stale_s: 30, sim: false,
+     format: '{source.kind} {source.ntrip.caster}/{source.ntrip.mount} {source.ntrip.km} km · {phase} · {detail} · {subscribers} listening',
+     warn: {subscribers: 0}}
+  - {name: battery, group: sensors, topic: /mavros/battery, hz: 0.5, format: '{voltage|r2} V', sim: false}
   # --- localization: heading_guard says whether the compass is trusted (thruster current bends the field) ---
   - {name: heading, group: localization, topic: /localization/heading_guard, hz: 0, json: true,
-     show: [trusted, reason, field_ratio, offset_deg, aid_deg, aid_bins], warn: {trusted: false}}
+     format: '{trusted|map:True=compass trusted,False=GYRO HOLD (compass distrusted)} · {reason} · field x{field_ratio} · offset {offset_deg|deg} · held {held_s} s · course aid {aid_deg|deg} ({aid_bins} bins)',
+     warn: {trusted: false}, sim: false}
   - {name: odom local, group: localization, topic: /odom/local, hz: 10,
-     show: [twist.twist.linear.x, twist.twist.linear.y, twist.twist.angular.z]}
+     format: 'vx {twist.twist.linear.x|r2} · vy {twist.twist.linear.y|r2} · wz {twist.twist.angular.z|r2}'}
   - {name: odom global, group: localization, topic: /odom/global, hz: 5,
-     show: [pose.pose.position.x, pose.pose.position.y]}
+     format: 'x {pose.pose.position.x|r1} · y {pose.pose.position.y|r1}'}
   # --- perception and mapping ---------------------------------------------------------------------
-  - {name: detections, group: perception, topic: /perception/observations, hz: 2, show: [len(observations)]}
-  - {name: tracks, group: perception, topic: /perception/tracks, hz: 2, show: [len(tracks)]}
+  - {name: detections, group: perception, topic: /perception/observations, hz: 2, format: '{len(observations)} seen'}
+  - {name: tracks, group: perception, topic: /perception/tracks, hz: 2, format: '{len(tracks)} tracks'}
   - {name: costmap, group: perception, topic: /perception/published_footprint, hz: 1}
   - {name: overlay, group: perception, topic: /perception/overlay/compressed, hz: 0}
   - {name: mapping, group: perception, topic: /mapData, hz: 0}
   # --- navigation and drive -----------------------------------------------------------------------
   - {name: nav2, group: navigation, topic: /local_costmap/published_footprint, hz: 1}
   - {name: plan, group: navigation, topic: /plan, hz: 0}
-  - {name: mux, group: drive, topic: /command_mux/state, hz: 0, json: true, show: [input, hold]}
+  - {name: mux, group: drive, topic: /command_mux/state, hz: 0, json: true, format: 'input {input} · hold {hold}'}
   - {name: thrusters, group: drive, topic: /thruster_pwm_node/status, hz: 0, json: true,
-     show: [power, estop], fail: {estop: [true, 'cut']}}
+     format: 'power {power} · e-stop {estop.latched|map:True=LATCHED,False=clear} {estop.cause} · {estop.enabled|map:False=e-stop DISABLED,True=}',
+     fail: {estop.latched: true}}
   - {name: pwm, group: drive, topic: /thrusters/pwm, hz: 10}
   # --- the task the boat is doing: task > stage > phase > behaviour ---------------------------------
   - {name: task, group: task, topic: /task/status, hz: 0, json: true,
-     show: [task, status, stage, phase, behaviour, elapsed, remaining]}
+     format: '{task} {status} · {stage} › {phase} · {behaviour} · {elapsed|mmss} · next {remaining}'}

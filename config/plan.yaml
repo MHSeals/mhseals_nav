@@ -1,0 +1,63 @@
+# The boat's day, in order (astro.plan_file; default: plan.yaml beside the stacks file).
+# astro status shows where you are on one line, `astro status plan` the whole list, astro help groups by it.
+# Advice only: any stage can be skipped or done out of order.
+# done: rows = status rows ok/warn (config/status.yaml), rec = recording, log = a line of today's log matches.
+# moves: true marks a stage that drives the boat. sim: false skips it on the simulator.
+stages:
+  - name: bring up
+    run: astro up
+    then: astro status
+    also: [astro down, astro logs, astro status, astro on]
+    done: {rows: [lidar, odom local, mux]}         # camera rate has its own status row
+
+  - name: e-stop check
+    run: astro estop
+    then: astro estop clear
+    also: [astro keyboard, astro thrusters]
+
+  - name: GPS
+    run: astro rtk base --source ntrip
+    then: astro rtk status
+    also: [astro rtk status, astro rtk ports]
+    sim: false
+    done: {rows: [rtk, gps]}
+
+  - name: record
+    run: astro rec start field
+    also: [astro rec stop, astro rec ls, astro rec sync, astro mark, astro log]
+    done: {rec: true}
+
+  - name: camera
+    run: astro view
+    then: astro images start --tag day
+    also: [astro rviz, astro camera snap, astro images status, astro images stop]
+    done: {rows: [overlay, detections]}
+
+  - name: odometry check
+    run: astro hydroid check --odom --seconds 30
+    also: [astro hydroid card show]
+    done: {log: 'cmd +hydroid check'}
+
+  - name: characterize
+    run: astro hydroid run quick
+    then: astro apply hydroid-quick
+    also: [astro hydroid export, astro apply, astro undo]
+    moves: true
+    done: {log: 'apply +hydroid'}
+
+  - name: speed ladder
+    run: astro up navigation --with ladder_04
+    then: 'astro task --task nav_channel --profile field   (then ladder_06, ladder_08; stop where tracking degrades)'
+    also: [astro trial, astro task]
+    moves: true
+    done: {log: 'cmd +task'}
+
+  - name: gate channel
+    run: astro task --task nav_channel --profile field
+    also: [astro images start, astro mark]
+    moves: true
+
+  - name: wrap up
+    run: astro rec stop
+    then: astro down
+    also: [astro bundle, astro rec fetch]

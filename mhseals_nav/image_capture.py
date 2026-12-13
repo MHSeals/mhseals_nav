@@ -8,7 +8,7 @@ dedup.still_rad_s) and the picture has not changed (mean grey difference under d
 saved at least every dedup.max_gap_s.
 
 Files: <root>/<day>/images/<tag>/<UTC stamp>.jpg and .json, where root is $ASTRO_DATA (else
-~/.local/state/astro) and day is the UTC date when the capture started (a session past midnight UTC stays
+~/.local/state/astro) and day is the local date when the capture started, the same day folder as astro's log (a session past midnight stays
 in one folder). <root>/<day>/images/summary.json holds the counts (S2's status reads it) and
 /images/status publishes the same JSON (latched).
 
@@ -190,7 +190,7 @@ class ImageCapture(Node):
         self.stop(quiet=True)
         cfg = self.cfg
         self.cfg['tag'] = safe_tag(cfg['tag'])
-        self.day = datetime.datetime.now(datetime.timezone.utc).date()
+        self.day = datetime.date.today()
         self.load_counts()
         image_type = CompressedImage if cfg['image_compressed'] else Image
         lossy = QoSProfile(depth=5, reliability=QoSReliabilityPolicy.BEST_EFFORT)
@@ -349,7 +349,7 @@ class ImageCapture(Node):
 
     # Summary
     def summary_path(self):
-        day = self.day or datetime.datetime.now(datetime.timezone.utc).date()
+        day = self.day or datetime.date.today()
         return images_dir(data_root(self.cfg['root']), day) / 'summary.json'
 
     def load_counts(self):
@@ -363,7 +363,7 @@ class ImageCapture(Node):
             return
         summary = {
             'active': bool(self.subs), 'tag': self.cfg['tag'], 'rate': self.cfg['rate'],
-            'day': (self.day or datetime.datetime.now(datetime.timezone.utc).date()).isoformat(),
+            'day': (self.day or datetime.date.today()).isoformat(),
             'dir': str(self.summary_path().parent), 'total': sum(self.counts.values()),
             'by_tag': self.counts, 'session': self.session, 'last_file': self.last_file,
             'light': self.light, 'updated': time.time(),

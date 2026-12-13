@@ -39,7 +39,8 @@ stacks:
     needs: [localization, perception, drive]   # its costmap holds only what /perception/costmap sends
     ready: [/local_costmap/published_footprint]   # each costmap cycle, whatever the preset
     default: false
-    with: {pool: 'preset:=pool', lake: 'preset:=lake'}   # config/nav2_presets/<name>.yaml
+    with: {pool: 'preset:=pool', lake: 'preset:=lake', ladder_04: 'preset:=ladder_04', ladder_06: 'preset:=ladder_06',
+           ladder_08: 'preset:=ladder_08'}   # config/nav2_presets/<name>.yaml
   mapping:
     about: 'a map of the course (RTAB-Map on the lidar), only to look at: nothing navigates by it'
     launch: mhseals_nav/mapping.launch.py
