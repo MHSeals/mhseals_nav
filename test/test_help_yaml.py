@@ -35,7 +35,7 @@ def test_bringup_lists_every_layer_of_layers_yaml_described(capsys):
 def test_every_entry_has_a_level_and_a_host():
     for name, command in COMMANDS.items():
         assert command['level'] in ('core', 'setup'), name
-        assert command.get('host', 'here') in ('boat_computer', 'operator', 'here'), name   # none: runs where you are
+        assert command.get('host', 'here') in ('boat_computer', 'camera_host', 'operator', 'here'), name   # none: runs where you are
 
 
 def test_task_profiles_match_the_files():

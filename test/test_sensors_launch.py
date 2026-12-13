@@ -19,9 +19,10 @@ import yaml
 ROOT = Path(__file__).parents[1]
 CONFIG = str(config_path())   # layers' lookup: the source tree here, the share when installed
 FCU = ['mavros_node', 'mavros_odometry', 'heading_guard', 'mavros_setup']
-CAMERA = ['relay', 'throttle']   # the wrapper include is not a Node
+CAMERA = ['relay', 'throttle', 'perception_overlay', 'image_capture']   # the wrapper include is not a Node
+VIEWERS = ['perception_overlay', 'image_capture']
 LIDAR = ['velodyne_driver_node', 'velodyne_transform_node', 'lidar_relay']
-BRIDGE = ['default_server_endpoint']
+BRIDGE = ['default_server_endpoint', 'sim_pins_relay']
 
 
 @pytest.fixture
@@ -91,14 +92,15 @@ def test_each_choice_starts_its_driver_and_any_sim_one_bridge(run, fcu, camera, 
     records = run(fcu=fcu, camera=camera, lidar=lidar)
     sim = 'sim' in (fcu, camera, lidar)
     assert executables(records) == ((FCU if fcu == 'boat' else []) + (CAMERA if camera == 'boat' else [])
-                                    + (LIDAR if lidar == 'boat' else []) + (BRIDGE if sim else []))
+                                    + (LIDAR if lidar == 'boat' else []) + (BRIDGE if sim else [])
+                                    + (VIEWERS if camera == 'sim' else []))
     assert ('zed_wrapper' in packages(records)) is (camera == 'boat')
 
 
 def test_the_simulator_never_constructs_a_physical_driver(bridge):
     bridge.module.resolve_lidar = lambda *args, **kwargs: pytest.fail('resolved the physical lidar')
     bridge.module.resolve_camera = lambda *args, **kwargs: pytest.fail('resolved the ZED')
-    assert executables(bridge(sim='true')) == BRIDGE
+    assert executables(bridge(sim='true')) == BRIDGE + VIEWERS
 
 
 def test_diagnostic_adds_host_diagnostic(run):
@@ -276,8 +278,8 @@ def test_the_wrapper_include_passes_only_arguments_the_wrapper_declares(camera):
 def test_the_camera_scope_uses_the_large_frame_profile_as_is_without_an_address(camera):
     records = camera()
     camera = [r for r in records if r.kind == 'IncludeLaunchDescription'
-              or r.get('package') == 'topic_tools']
-    assert len(camera) == 3
+              or r.get('package') == 'topic_tools' or r.get('executable') in VIEWERS]
+    assert len(camera) == 5
     profile = CONFIG + '/camera_dds.xml'
     assert all(r.env == {'FASTRTPS_DEFAULT_PROFILES_FILE': profile,
                          'FASTDDS_DEFAULT_PROFILES_FILE': profile} for r in camera)
@@ -426,7 +428,7 @@ def test_an_unused_lidar_selection_is_never_read(run, choice):
 def test_unity_yaml_reaches_the_endpoint_typed(bridge, tmp_path, data, expected):
     operator = tmp_path / 'endpoint.yaml'
     operator.write_text(yaml.safe_dump(data))
-    (endpoint,) = bridge(endpoint_startup_file=str(operator))
+    endpoint = named(bridge(endpoint_startup_file=str(operator)), 'default_server_endpoint')
     assert endpoint['executable'] == 'default_server_endpoint'
     assert endpoint['parameters'] == [expected]
     assert type(endpoint['parameters'][0]['ROS_TCP_PORT']) is int
@@ -434,7 +436,7 @@ def test_unity_yaml_reaches_the_endpoint_typed(bridge, tmp_path, data, expected)
 
 def test_the_port_argument_wins_over_the_yaml(bridge):
     """crane_ml passes each instance's endpoint port as ros_port."""
-    (endpoint,) = bridge(ros_port='10001')
+    endpoint = named(bridge(ros_port='10001'), 'default_server_endpoint')
     assert endpoint['parameters'][0]['ROS_TCP_PORT'] == 10001
 
 
@@ -445,13 +447,23 @@ def test_the_smear_moves_the_simulated_cloud_and_spreads_it(bridge, enabled):
     endpoint = named(nodes, 'default_server_endpoint')
     if enabled:
         assert endpoint['remappings'] == [('/points', '/points/instant')]
-        assert executables(nodes) == ['default_server_endpoint', 'lidar_smear']
+        assert executables(nodes) == ['default_server_endpoint', 'sim_pins_relay', 'lidar_smear'] + VIEWERS
     else:
         assert endpoint['remappings'] == []
-        assert executables(nodes) == ['default_server_endpoint']
+        assert executables(nodes) == ['default_server_endpoint', 'sim_pins_relay'] + VIEWERS
 
 
 def test_the_smear_switch_is_config_lidar_yaml(harness):  # noqa: F811
     path = ROOT / 'config/lidar.yaml'
     packaged = bool(load_strict(path.read_text(), path)['tune']['smear'])
     assert harness.load('sensors.launch.py').smear_enabled() is packaged
+
+
+def test_the_overlay_and_capture_read_the_zed_jpeg_on_the_boat_and_the_raw_image_in_sim(camera, run):
+    boat = {r['executable']: r['parameters'][0] for r in camera() if r.get('executable') in VIEWERS}
+    assert boat == {name: {'image_topic': '/front/zed_node/rgb/color/rect/image/compressed',
+                           'image_compressed': True, 'use_sim_time': False} for name in VIEWERS}
+    sim = {r['executable']: r['parameters'][0] for r in run(camera='sim', sim='true')
+           if r.get('executable') in VIEWERS}
+    assert sim == {name: {'image_topic': '/front_camera/rgb/image', 'image_compressed': False,
+                          'use_sim_time': True} for name in VIEWERS}

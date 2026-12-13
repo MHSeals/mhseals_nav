@@ -155,6 +155,77 @@ commands:
       /optimal_trajectory (a preset with visualize on), /goal_pose and the trial course (/trial/course), top-down
       10 m around base_link; the 2D Goal Pose tool publishes /goal_pose.
     params:
-      - {name: config, default: nav, choices_from: ros2 run mhseals_nav rviz --list, description: 'Which view: nav (navigation, goals) or perception (cameras, lidar, objects).'}
+      - {name: config, default: nav, choices_from: ros2 run mhseals_nav rviz --list, description: 'Which view: nav (navigation, goals), field (camera overlay with the map, for the water) or perception (objects).'}
     examples:
       - ros2 run mhseals_nav rviz nav
+      - ros2 run mhseals_nav rviz field
+
+  - name: view
+    run: ros2 run mhseals_nav rviz field
+    level: core
+    summary: Open the on-the-water view on this laptop - the camera with what the detector sees boxed and labelled, beside the map, lidar and plan.
+    notes: >-
+      Runs where you are, never on the boat. A box with a #number and a tick is an object the boat is tracking;
+      a thin box without one is a detection it has not confirmed yet.
+    details: >-
+      rviz2 -d rviz2/field.rviz: Camera overlay (/perception/overlay/compressed, perception_overlay on the camera
+      computer, 5 Hz 640 px JPEG, drawn only while someone watches), Camera preview (/front_camera/preview/compressed,
+      off by default), /tracked_objects, /perception/detection_markers, /points, the local costmap, /plan,
+      /local_plan, MPPI, /goal_pose. Both images come over the compressed image_transport plugin.
+    examples:
+      - ros2 run mhseals_nav rviz field
+
+  - name: camera snap
+    run: ros2 run mhseals_nav camera_snap
+    level: core
+    summary: Save one picture from the boat's camera, with the detector's boxes drawn on, to this laptop - a quick look without opening the 3-D view.
+    notes: It prints where the picture went (today's folder, snaps/). Nothing arrives? Check that perception is up with astro status.
+    details: >-
+      The next frame of /perception/overlay/compressed (else /front_camera/preview/compressed) to
+      $ASTRO_DATA/<UTC date>/snaps/<HHMMSS>_overlay.jpg; exit 1 when neither sends a frame within --timeout.
+    params:
+      - {name: --topic, default: auto, description: 'Which picture stream to save, e.g. /front_camera/preview/compressed; auto prefers the overlay.',
+         free: any CompressedImage topic}
+      - {name: --out, type: path, description: 'Save to this file instead of today''s snaps folder, e.g. /tmp/look.jpg.'}
+    examples:
+      - ros2 run mhseals_nav camera_snap
+      - ros2 run mhseals_nav camera_snap --topic /front_camera/preview/compressed
+
+  - name: images start
+    run: ros2 run mhseals_nav images start
+    level: core
+    host: camera_host
+    summary: Start saving full-size camera pictures for the training set, about one a second, each with where the boat was and what it saw.
+    notes: >-
+      Give each set a tag (sunset, night_light_on...) so it is easy to find later. Running it again with a
+      new tag switches the folder; astro images status shows the counts.
+    details: >-
+      Sets image_capture's parameters (active, rate, tag) on the camera computer; the node starts with the camera
+      (sensors.launch.py) and subscribes to the image only while capturing. Files:
+      $ASTRO_DATA/<UTC date at start>/images/<tag>/<stamp>.jpg (the ZED's own HD JPEG) + .json sidecar (GPS,
+      heading, speed, camera exposure/gain settings, last light mark, detections, tracks). Still boat and an
+      unchanged picture: skipped as a duplicate, one kept every 10 s. Counts: .../images/summary.json and /images/status.
+    params:
+      - {name: --rate, type: float, default: 1.0, choices: [0.5, 1.0, 2.0, 3.0], description: 'How many pictures a second to save at most, e.g. 1.0.'}
+      - {name: --tag, default: default, description: 'A short name for this set of pictures, e.g. sunset or night_light_on.',
+         free: a new name for each lighting or scene}
+    examples:
+      - ros2 run mhseals_nav images start --tag golden_hour
+      - ros2 run mhseals_nav images start --rate 2 --tag night_light_on
+
+  - name: images stop
+    run: ros2 run mhseals_nav images stop
+    level: core
+    host: camera_host
+    summary: Stop saving camera pictures for the training set and show how many were saved.
+
+  - name: images status
+    run: ros2 run mhseals_nav images status
+    level: core
+    host: camera_host
+    summary: Show whether camera pictures are being saved, how many there are per tag, and the last one.
+    details: Reads $ASTRO_DATA/<day>/images/summary.json (newest day); --json prints it with its path.
+    params:
+      - {name: --json, type: bool, description: 'Print the counts as JSON for scripts and the status view.'}
+    examples:
+      - ros2 run mhseals_nav images status --json

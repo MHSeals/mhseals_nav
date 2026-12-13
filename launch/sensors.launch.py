@@ -4,7 +4,8 @@ ros2 launch mhseals_nav sensors.launch.py [fcu:=boat|sim|none] [camera:=boat|sim
 
 fcu     boat  MAVROS, its relays (/odom/mavros, /imu/raw, /gps/fix) and the message-rate setup;
               with sim:=true, ArduPilot SITL
-camera  boat  the ZED wrapper (its own detector) with named lazy relays, on the large-frame DDS profile
+camera  boat  the ZED wrapper (its own detector) with named lazy relays, on the large-frame DDS profile;
+              boat and sim: perception_overlay and image_capture (both idle until used)
 lidar   boat  the Velodyne driver pair on the large-data transport, and lidar_relay onto /points
 sim (any of them): the Unity ROS-TCP endpoint publishes the sensors instead (once); with config/lidar.yaml
 tune.smear, lidar_smear spreads each instantaneous scan over a VLP16 sweep (/points/instant -> /points).
@@ -29,6 +30,7 @@ from mhseals_nav.layers import SIM_ENV, boolean, config_path, load_strict
 from mhseals_nav.lidar_configuration import resolve_lidar
 
 CHOICES = ('boat', 'sim', 'none')
+SIM_IMAGE = '/front_camera/rgb/image'
 FASTDDS_NS = 'http://www.eprosima.com/XMLSchemas/fastRTPS_Profiles'
 
 
@@ -156,6 +158,20 @@ def camera_relays(camera_name, preview_rate):
                    f'{out}/preview/compressed'])]
 
 
+def camera_viewers(image_topic, compressed, sim=False):
+    """The detection overlay (/perception/overlay/compressed) and the dataset image capture.
+
+    Both idle until used: the overlay subscribes to the camera only while someone watches its output,
+    image_capture only while `astro images start` has it capturing. Detections come from whatever backend
+    publishes /perception/observations (the ZED's model on the boat, ground truth in sim).
+    """
+    common = {'image_topic': image_topic, 'image_compressed': compressed, 'use_sim_time': sim}
+    return [Node(package='mhseals_nav', executable='perception_overlay', output='screen',
+                 parameters=[common]),
+            Node(package='mhseals_nav', executable='image_capture', output='screen',
+                 parameters=[common])]
+
+
 def zed_camera(context):
     """The ZED wrapper and its relays, in a scope with the large-frame DDS profile (camera only)."""
     settings = resolve_camera(deployment_file=value(context, 'camera_deployment_file'),
@@ -178,7 +194,8 @@ def zed_camera(context):
     return [GroupAction(scoped=True, actions=[
         SetEnvironmentVariable('FASTRTPS_DEFAULT_PROFILES_FILE', profile),
         SetEnvironmentVariable('FASTDDS_DEFAULT_PROFILES_FILE', profile),
-        wrapper, *camera_relays(camera_name, settings.preview_rate)])]
+        wrapper, *camera_relays(camera_name, settings.preview_rate),
+        *camera_viewers(f'/{camera_name}/zed_node/rgb/color/rect/image/compressed', True)])]
 
 
 # Lidar
@@ -232,6 +249,8 @@ def nodes(context):
     found += zed_camera(context) if chosen['camera'] == 'boat' else []
     found += velodyne(context) if chosen['lidar'] == 'boat' else []
     found += sim_bridge(context) if 'sim' in chosen.values() else []
+    # The sim camera's raw image (crane's /front_camera/rgb/image) under the overlay and the capture.
+    found += camera_viewers(SIM_IMAGE, False, sim) if chosen['camera'] == 'sim' else []
     if diagnostic:
         found.append(Node(package='mhseals_nav', executable='host_diagnostic', output='screen'))
     return found

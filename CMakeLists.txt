@@ -44,6 +44,10 @@ set(ENTRY_POINTS
   magcal=magcal
   trial=trial
   rviz=rviz
+  perception_overlay=perception_overlay
+  image_capture=image_capture
+  images=images
+  camera_snap=camera_snap
 )
 foreach(entry ${ENTRY_POINTS})
   string(REPLACE "=" ";" entry "${entry}")
