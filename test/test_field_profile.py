@@ -116,3 +116,16 @@ def test_the_host_reports_the_role_map_before_the_task_starts():
     names = [e['event'] for e in events]
     assert names[:2] == ['roles', 'task_started']
     assert events[0]['tasks']['nav_channel']['green'] == ['green_pole_buoy', 'green_light_buoy']
+
+
+def test_safe_passage_circles_entry_then_the_field_then_exit():
+    from test_tasks import World
+    world = World('safe_passage', load_params('safe_passage'))
+    # Green to port (+y), red to starboard; the entry before the field, the exit past it.
+    field = [('green_buoy', x, 1.5) for x in (10, 15, 20)] + [('red_buoy', x, -1.5) for x in (10, 15, 20)]
+    world.state['objects'] = [('blue_buoy', 5, 4), ('blue_buoy', 26, -4)] + field
+    assert world.run(ticks=1500) == 'SUCCESS'
+    names = world.names()
+    assert names.index('entry_circled') < names.index('gate_cleared') < names.index('exit_circled')
+    assert names.count('gate_cleared') == 3
+    assert world.event('exit_circled')['exit_circle_at'] == (26, -4)

@@ -14,7 +14,7 @@ from mhseals_nav.tasks.geometry import gate_exit
 from mhseals_nav.tasks.plans import PlanHypothesis, PlanPose
 from mhseals_nav.tasks.trees import (
     circle_test, docking, follow_path, harbor_alert, mission, nav_channel, pair_test,
-    return_home, speed_challenge, supply_drop,
+    return_home, safe_passage, speed_challenge, supply_drop,
 )
 from py_trees.composites import Sequence
 from py_trees.decorators import FailureIsSuccess
@@ -76,5 +76,6 @@ TREES = {name: approached(name, build) for name, build in {
     'harbor_alert': harbor_alert.build,
     'pair_test': pair_test.build,
     'circle_test': circle_test.build,
+    'safe_passage': safe_passage.build,
 }.items()}
 TREES['mission'] = mission.build

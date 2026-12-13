@@ -1,0 +1,19 @@
+# RoboBoat 2027 Task 1, Safe Passage (primer p. 15): circle ENTRY clockwise, through the field
+# with green to port and red to starboard, circle EXIT counter-clockwise. Labels are class ids.
+# entry/exit: the primer gives no colour for them (ASSUMED blue); a list takes any of them.
+entry: blue_buoy
+exit: blue_buoy
+red: red_buoy
+green: green_buoy
+red_side: starboard     # red to starboard, green to port (the primer's rule)
+max_gate_width: 4.0     # m; keeps a red from pairing with the next pair's green
+search_distance: 8.0    # m driven ahead while looking for the next pair
+first_gate_radius: 30.0 # m; the field's first pair is the nearest within this, any way
+next_gate_horizon: 12.0 # m; pairs in the field stand close together
+corner_side: 1.0
+gate_margin: 0.17       # m past each pair beyond half the hull; small: the pairs are close
+gate_retry_past: 1.0
+circle_radius: 2.5      # m from the buoy centre
+circle_points: 12
+time_limit: 420.0
+timeout: 420.0
