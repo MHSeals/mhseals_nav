@@ -102,3 +102,17 @@ def test_unknown_classes_get_a_visible_colour():
     assert po.colour('Red_Light_Buoy') == (40, 40, 230)
     assert po.colour('banner_1') == po.OTHER
     assert cv2.IMWRITE_JPEG_QUALITY
+
+
+def test_a_detection_without_a_box_is_boxed_by_projecting_its_3d_box():
+    intrinsics = (320.0, 320.0, 320.0, 180.0, 640, 360)
+    box = po.project_box((10.0, 0.0, 0.0), (1.0, 1.0, 1.0), intrinsics)   # 10 m dead ahead, body axes
+    assert box[0] < 0.5 < box[2] and box[1] < 0.5 < box[3]
+    assert (box[2] - box[0]) * 640 == pytest.approx(2 * 320 * 0.5 / 9.5, rel=0.01)
+    left = po.project_box((10.0, 3.0, 0.0), (1.0, 1.0, 1.0), intrinsics)    # y left -> smaller u
+    assert left[2] < box[0]
+    assert po.project_box((-5.0, 0.0, 0.0), (1.0, 1.0, 1.0), intrinsics) is None   # behind
+    optical = po.project_box((0.0, 0.0, 10.0), (1.0, 1.0, 1.0), intrinsics, optical=True)
+    assert optical == pytest.approx(box)
+    rows = po.rows_for([observation('green_buoy', None, (10.0, 0.0, 0.0))], [None], intrinsics)
+    assert len(rows) == 1 and rows[0]['box'][0] < 0.5 < rows[0]['box'][2]

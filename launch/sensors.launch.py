@@ -30,7 +30,7 @@ from mhseals_nav.layers import SIM_ENV, boolean, config_path, load_strict
 from mhseals_nav.lidar_configuration import resolve_lidar
 
 CHOICES = ('boat', 'sim', 'none')
-SIM_IMAGE = '/front_camera/rgb/image'
+SIM_IMAGE, SIM_INFO = '/front_camera/rgb/image', '/front_camera/camera_info'
 FASTDDS_NS = 'http://www.eprosima.com/XMLSchemas/fastRTPS_Profiles'
 
 
@@ -158,7 +158,7 @@ def camera_relays(camera_name, preview_rate):
                    f'{out}/preview/compressed'])]
 
 
-def camera_viewers(image_topic, compressed, sim=False):
+def camera_viewers(image_topic, compressed, info_topic, sim=False):
     """The detection overlay (/perception/overlay/compressed) and the dataset image capture.
 
     Both idle until used: the overlay subscribes to the camera only while someone watches its output,
@@ -167,7 +167,7 @@ def camera_viewers(image_topic, compressed, sim=False):
     """
     common = {'image_topic': image_topic, 'image_compressed': compressed, 'use_sim_time': sim}
     return [Node(package='mhseals_nav', executable='perception_overlay', output='screen',
-                 parameters=[common]),
+                 parameters=[{**common, 'camera_info_topic': info_topic}]),
             Node(package='mhseals_nav', executable='image_capture', output='screen',
                  parameters=[common])]
 
@@ -195,7 +195,8 @@ def zed_camera(context):
         SetEnvironmentVariable('FASTRTPS_DEFAULT_PROFILES_FILE', profile),
         SetEnvironmentVariable('FASTDDS_DEFAULT_PROFILES_FILE', profile),
         wrapper, *camera_relays(camera_name, settings.preview_rate),
-        *camera_viewers(f'/{camera_name}/zed_node/rgb/color/rect/image/compressed', True)])]
+        *camera_viewers(f'/{camera_name}/zed_node/rgb/color/rect/image/compressed', True,
+                        f'/{camera_name}/zed_node/rgb/color/rect/camera_info')])]
 
 
 # Lidar
@@ -250,7 +251,7 @@ def nodes(context):
     found += velodyne(context) if chosen['lidar'] == 'boat' else []
     found += sim_bridge(context) if 'sim' in chosen.values() else []
     # The sim camera's raw image (crane's /front_camera/rgb/image) under the overlay and the capture.
-    found += camera_viewers(SIM_IMAGE, False, sim) if chosen['camera'] == 'sim' else []
+    found += camera_viewers(SIM_IMAGE, False, SIM_INFO, sim) if chosen['camera'] == 'sim' else []
     if diagnostic:
         found.append(Node(package='mhseals_nav', executable='host_diagnostic', output='screen'))
     return found

@@ -2,7 +2,8 @@
 
 Publishes /perception/overlay/compressed (JPEG, `width` px wide, `rate_hz`) from the camera image and
 /perception/observations (the backend's detections, whatever the backend: the ZED's model on the boat,
-ground truth in sim) and /perception/tracks. Each box shows its class and score; a box the tracker holds
+ground truth in sim) and /perception/tracks. A detection without a 2D box (the sim's plain backend) is
+boxed by projecting its 3D box through camera_info. Each box shows its class and score; a box the tracker holds
 as a confirmed track also shows the track id and a tick (confirmed: it passed the tracker's lidar-support
 gate, or the lidar did not cover it). Lazy: with nobody subscribed to the output it holds no input
 subscription and does no work beyond a 1 Hz subscriber count.
@@ -22,7 +23,7 @@ from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
 from rclpy.qos import QoSProfile, ReliabilityPolicy, qos_profile_sensor_data
 from rclpy.time import Time
-from sensor_msgs.msg import CompressedImage, Image
+from sensor_msgs.msg import CameraInfo, CompressedImage, Image
 
 from mhseals_nav.msg import ObservationArray, Track, TrackArray
 
@@ -32,6 +33,7 @@ DEFAULTS = {
     'image_compressed': True,          # CompressedImage (the ZED) or a raw Image (the sim's camera)
     'observations_topic': '/perception/observations',
     'tracks_topic': '/perception/tracks',
+    'camera_info_topic': '/front/zed_node/rgb/color/rect/camera_info',   # boxes for detections without one
     'rate_hz': 5.0,
     'width': 640,
     'quality': 70,
@@ -107,11 +109,47 @@ def match_tracks(observations, tracks, positions=None, match_deg=4.0):
     return out
 
 
-def rows_for(observations, track_ids):
-    """Drawable rows: observations with a 2D box, their class, score and matched track id."""
-    return [{'box': tuple(float(v) for v in ob.box2d), 'class_id': ob.class_id, 'score': float(ob.score),
-             'track': track_id}
-            for ob, track_id in zip(observations, track_ids) if ob.has_box2d]
+def project_box(position, size, intrinsics, optical=False):
+    """Normalized (u0, v0, u1, v1) around a 3D box (centre, size) in the camera frame, or None.
+
+    intrinsics: (fx, fy, cx, cy, width, height). Body axes (x forward, y left, z up: the ZED's and the
+    sim camera's frames) unless optical (z forward, x right, y down).
+    """
+    fx, fy, cx, cy, width, height = intrinsics
+    half = np.asarray(size, float) / 2
+    us, vs = [], []
+    for sx in (-1, 1):
+        for sy in (-1, 1):
+            for sz in (-1, 1):
+                x, y, z = np.asarray(position, float) + half * (sx, sy, sz)
+                depth, right, down = (z, x, y) if optical else (x, -y, -z)
+                if depth <= 0.05:
+                    return None
+                us.append(cx + fx * right / depth)
+                vs.append(cy + fy * down / depth)
+    box = [min(us) / width, min(vs) / height, max(us) / width, max(vs) / height]
+    if box[2] < 0 or box[0] > 1 or box[3] < 0 or box[1] > 1:
+        return None
+    return tuple(max(0.0, min(1.0, v)) for v in box)
+
+
+MIN_SIZE = (0.3, 0.3, 0.5)     # a box for a detection that reports no size (m)
+
+
+def rows_for(observations, track_ids, intrinsics=None, optical=False):
+    """Drawable rows: each observation's 2D box (its own, else projected), class, score and track id."""
+    rows = []
+    for ob, track_id in zip(observations, track_ids):
+        if ob.has_box2d:
+            box = tuple(float(v) for v in ob.box2d)
+        elif intrinsics is not None:
+            size = [max(a, b) for a, b in zip((ob.size.x, ob.size.y, ob.size.z), MIN_SIZE)]
+            box = project_box((ob.position.x, ob.position.y, ob.position.z), size, intrinsics, optical)
+        else:
+            box = None
+        if box is not None:
+            rows.append({'box': box, 'class_id': ob.class_id, 'score': float(ob.score), 'track': track_id})
+    return rows
 
 
 def tick(frame, x, y, size, bgr):
@@ -123,6 +161,7 @@ def draw(frame, rows, banner=''):
     """Draw the rows on ``frame`` (BGR, in place) and return it."""
     height, width = frame.shape[:2]
     scale = max(0.9, 0.9 * width / 640.0)
+    placed = []
     for row in rows:
         u0, v0, u1, v1 = row['box']
         p0 = (int(round(u0 * (width - 1))), int(round(v0 * (height - 1))))
@@ -136,6 +175,13 @@ def draw(frame, rows, banner=''):
         top = p0[1] - th - base - 4
         top = top if top >= 0 else min(height - th - base - 4, p1[1] + 2)
         left = max(0, min(p0[0], width - tw - extra - 4))     # keep the label inside the frame
+        step = th + base + 4
+        for _ in range(6):                                     # stack labels that would overlap
+            if not any(left < r[2] and r[0] < left + tw + extra + 4 and top < r[3] and r[1] < top + step
+                       for r in placed):
+                break
+            top = top - step if top - step >= 0 else top + step
+        placed.append((left, top, left + tw + extra + 4, top + step))
         cv2.rectangle(frame, (left, top), (left + tw + extra + 4, top + th + base + 4), bgr, -1)
         text_bgr = (0, 0, 0) if sum(bgr) > 380 else (255, 255, 255)
         cv2.putText(frame, label, (left + 2, top + th + 2), cv2.FONT_HERSHEY_SIMPLEX, 0.5 * scale,
@@ -197,6 +243,7 @@ class PerceptionOverlay(Node):
         self.last_width = None
         self.history = deque(maxlen=40)
         self.tracks = None
+        self.intrinsics = None
         self.render_timer = None
         self.create_timer(1.0, self.check_subscribers)
 
@@ -217,6 +264,8 @@ class PerceptionOverlay(Node):
                                      QoSProfile(depth=5, reliability=ReliabilityPolicy.BEST_EFFORT)),
             self.create_subscription(TrackArray, cfg['tracks_topic'], self.on_tracks,
                                      QoSProfile(depth=1, reliability=ReliabilityPolicy.BEST_EFFORT)),
+            self.create_subscription(CameraInfo, cfg['camera_info_topic'], self.on_camera_info,
+                                     qos_profile_sensor_data),
         ]
         from tf2_ros import Buffer, TransformListener
         self.tf = Buffer()
@@ -240,6 +289,10 @@ class PerceptionOverlay(Node):
 
     def on_image(self, msg):
         self.image = msg            # decoded only when rendered
+
+    def on_camera_info(self, msg):
+        if msg.width and msg.height and msg.k[0] > 0:
+            self.intrinsics = (msg.k[0], msg.k[4], msg.k[2], msg.k[5], msg.width, msg.height)
 
     def on_observations(self, msg):
         self.history.append(msg)
@@ -286,7 +339,8 @@ class PerceptionOverlay(Node):
                                              self.tracks.header.frame_id if self.tracks else 'map',
                                              detections.header.stamp)
             ids = match_tracks(detections.observations, tracks, positions, cfg['match_deg'])
-            rows = rows_for(detections.observations, ids)
+            rows = rows_for(detections.observations, ids, self.intrinsics,
+                            'optical' in detections.header.frame_id)
             banner = (f'{detections.backend} {len(rows)} det  {sum(r["track"] is not None for r in rows)} trk'
                       f'  {len(tracks)} tracks')
         out = CompressedImage()

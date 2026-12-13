@@ -461,9 +461,12 @@ def test_the_smear_switch_is_config_lidar_yaml(harness):  # noqa: F811
 
 def test_the_overlay_and_capture_read_the_zed_jpeg_on_the_boat_and_the_raw_image_in_sim(camera, run):
     boat = {r['executable']: r['parameters'][0] for r in camera() if r.get('executable') in VIEWERS}
-    assert boat == {name: {'image_topic': '/front/zed_node/rgb/color/rect/image/compressed',
-                           'image_compressed': True, 'use_sim_time': False} for name in VIEWERS}
+    image = {'image_topic': '/front/zed_node/rgb/color/rect/image/compressed', 'image_compressed': True,
+             'use_sim_time': False}
+    assert boat == {'image_capture': image, 'perception_overlay': {
+        **image, 'camera_info_topic': '/front/zed_node/rgb/color/rect/camera_info'}}
     sim = {r['executable']: r['parameters'][0] for r in run(camera='sim', sim='true')
            if r.get('executable') in VIEWERS}
-    assert sim == {name: {'image_topic': '/front_camera/rgb/image', 'image_compressed': False,
-                          'use_sim_time': True} for name in VIEWERS}
+    image = {'image_topic': '/front_camera/rgb/image', 'image_compressed': False, 'use_sim_time': True}
+    assert sim == {'image_capture': image,
+                   'perception_overlay': {**image, 'camera_info_topic': '/front_camera/camera_info'}}

@@ -9,6 +9,7 @@ import argparse
 import datetime
 from pathlib import Path
 import sys
+import time
 
 from mhseals_nav.image_capture import data_root
 
@@ -20,27 +21,35 @@ def snap_path(root, which, now=None):
     return Path(root) / now.date().isoformat() / 'snaps' / f'{now:%H%M%S}_{which}.jpg'
 
 
-def grab(topics, timeout):
-    """(name, bytes) of the first message on any of topics within timeout s, the first topic preferred."""
+def grab(topics, timeout, settle=1.5):
+    """(name, bytes) of the newest frame on the first topic that sends one, the first topic preferred.
+
+    The overlay starts lazily, and its first frames come before it has detections: keep taking frames for
+    `settle` s after the first and return the newest.
+    """
     import rclpy
     from rclpy.qos import QoSProfile, ReliabilityPolicy
     from sensor_msgs.msg import CompressedImage
     rclpy.init()
     node = rclpy.create_node('camera_snap')
-    got = {}
+    got, first_at = {}, {}
+
+    def take(msg, name):
+        got[name] = bytes(msg.data)
+        first_at.setdefault(name, time.monotonic())
     try:
         qos = QoSProfile(depth=1, reliability=ReliabilityPolicy.BEST_EFFORT)
         for name, topic in topics:
-            node.create_subscription(CompressedImage, topic,
-                                     lambda msg, name=name: got.setdefault(name, bytes(msg.data)), qos)
-        start = node.get_clock().now()
-        first = topics[0][0]
+            node.create_subscription(CompressedImage, topic, lambda msg, name=name: take(msg, name), qos)
+        start = time.monotonic()
+        preferred = topics[0][0]
         while rclpy.ok():
-            rclpy.spin_once(node, timeout_sec=0.1)
-            waited = (node.get_clock().now() - start).nanoseconds * 1e-9
-            if first in got or (got and waited > timeout / 2):
-                break                         # the overlay starts lazily: give it a moment first
-            if waited > timeout:
+            rclpy.spin_once(node, timeout_sec=0.05)
+            now = time.monotonic()
+            if preferred in first_at and now - first_at[preferred] >= settle:
+                break
+            if now - start > timeout or (got and preferred not in got and now - start > timeout / 2
+                                         and now - min(first_at.values()) >= settle):
                 break
     finally:
         node.destroy_node()
