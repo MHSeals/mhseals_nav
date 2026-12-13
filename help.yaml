@@ -91,6 +91,8 @@ commands:
     summary: List the GPS base receivers plugged into this laptop, best first; rtk base uses the first.
 
   - name: task
+    control: true
+    stop: Ctrl-C (holds the boat), or take over with the keyboard/RC
     run: ros2 run mhseals_nav run_task
     level: core
     host: boat_computer
@@ -114,6 +116,8 @@ commands:
       - ros2 run mhseals_nav run_task --task mission --params config/tasks/mission_2026.yaml
 
   - name: trial
+    control: true
+    stop: Ctrl-C (holds the boat), or take over with the keyboard/RC
     run: ros2 run mhseals_nav trial
     level: core
     host: boat_computer
