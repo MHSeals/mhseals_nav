@@ -3,6 +3,7 @@ from copy import deepcopy
 import hashlib
 import math
 from pathlib import Path
+import sys
 from xml.etree import ElementTree
 
 from . import layers
@@ -90,6 +91,90 @@ def blocks(tree, paths):
     return result
 
 
+VELOCITY_BOUND = 'velocity_bound'   # a preset's: which of the card's velocities bounds its own (see compile_navigation)
+BOUNDS = ('nav2_limits', 'motion_limits')
+
+
+def preset_doc(name, share=None, seen=()):
+    """config/nav2_presets/<name>.yaml as loaded, its ``inherit`` (another preset's name) merged under it.
+
+    A child's keys win; ``replace`` lists add up. ``velocity_bound`` stays as the file (or its parent) sets it.
+    """
+    path = config_file('nav2_presets', share) / f'{name}.yaml'
+    if not path.is_file():
+        raise FileNotFoundError(f'no Nav2 preset {name!r} ({path}); have: {", ".join(presets(share)) or "none"}')
+    if name in seen:
+        raise ValueError(f'{path}: inherit loops through {" -> ".join((*seen, name))}')
+    doc = load_overlay(path, strict=True)
+    parent = doc.pop('inherit', None)
+    if parent is None:
+        return doc
+    if not isinstance(parent, str):
+        raise ValueError(f'{path}: inherit: the name of another preset')
+    base = preset_doc(parent, share, (*seen, name))
+    replace = list(base.pop('replace', [])) + [r for r in doc.get('replace', []) if r not in base.get('replace', [])]
+    merged = deep_merge(base, doc)
+    if replace:
+        merged['replace'] = replace
+    return merged
+
+
+def velocity_bound(name, share=None):
+    """The preset's ``velocity_bound``: nav2_limits (the default) or motion_limits."""
+    if not name:
+        return 'nav2_limits'
+    bound = preset_doc(name, share).get(VELOCITY_BOUND, 'nav2_limits')
+    if bound not in BOUNDS:
+        raise ValueError(f'preset {name}: {VELOCITY_BOUND} must be one of {", ".join(BOUNDS)}, not {bound!r}')
+    return bound
+
+
+def motion_velocity(base, path=None):
+    """The card's measured top speeds (``characterization.motion_limits.velocity`` surge/sway/yaw) as an
+    overlay of the base's controller, {} without them. Not the lag rule's nav2_limits: what the hull can do."""
+    path = Path(path).expanduser() if path else hardware_state_path()
+    card = ((load_overlay(path, strict=True).get('characterization') or {}).get('motion_limits')
+            if path.is_file() else None) or {}
+    velocity = card.get('velocity') if isinstance(card, dict) else None
+    if not isinstance(velocity, dict):
+        return {}
+    controller = base['controller_server']['ros__parameters']
+    name = limits_controller(controller)
+    follow = {}
+    for axis, key in (('surge', 'vx_max'), ('sway', 'vy_max'), ('yaw', 'wz_max')):
+        value = velocity.get(axis)
+        if isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value) and value > 0:
+            if key in controller.get(name, {}):
+                follow[key] = float(value)
+    return {'controller_server': {'ros__parameters': {name: follow}}} if follow else {}
+
+
+def with_velocity(measured, velocity):
+    """measured (a state_limits overlay) with its velocities replaced by velocity's (motion_velocity)."""
+    out = deepcopy(measured)
+    controllers = out.setdefault('controller_server', {}).setdefault('ros__parameters', {})
+    for name, section in controllers.items():
+        for key in VELOCITY_KEYS:
+            section.pop(key, None)
+    for name, section in ((velocity.get('controller_server') or {}).get('ros__parameters') or {}).items():
+        controllers.setdefault(name, {}).update(section)
+    return out
+
+
+def limits_line(preset, bound, configured, measured, applied):
+    """One line naming each applied limit and where it came from: preset/base, the card, the ceiling."""
+    parts = []
+    for key in VELOCITY_KEYS + ('ax_max', 'az_max'):
+        if key not in applied:
+            continue
+        card = measured.get(key)
+        src = 'card' if card is not None and math.isclose(applied[key], card) and not math.isclose(
+            applied[key], configured.get(key, float('nan'))) else (preset or 'base')
+        extra = f', card {card:g}' if card is not None and src != 'card' else ''
+        parts.append(f'{key} {applied[key]:g} [{src}{extra}]')
+    return f'nav2 limits ({preset or "no preset"}; velocity bound {bound}): ' + ', '.join(parts)
+
+
 def load_preset(name, base, share=None):
     """(overlay, footprints, replace) of config/nav2_presets/<name>.yaml.
 
@@ -98,9 +183,8 @@ def load_preset(name, base, share=None):
     replace: the dotted paths of the blocks the preset replaces whole instead of merging (its top-level
     ``replace`` list, e.g. controller_server.ros__parameters.FollowPath for another controller plugin)."""
     path = config_file('nav2_presets', share) / f'{name}.yaml'
-    if not path.is_file():
-        raise FileNotFoundError(f'no Nav2 preset {name!r} ({path}); have: {", ".join(presets(share)) or "none"}')
-    overlay = load_overlay(path, strict=True)
+    overlay = preset_doc(name, share)
+    overlay.pop(VELOCITY_BOUND, None)
     replace = overlay.pop('replace', [])
     if not isinstance(replace, list) or not all(isinstance(item, str) for item in replace):
         raise ValueError(f'{path}: replace: expected a list of dotted paths')
@@ -156,9 +240,19 @@ def compile_navigation(params_file, state_file='', *, sim, share=None, preset=''
         follow = controller.get(limits_controller(base['controller_server']['ros__parameters'])) or {}
         own = {key for key in ACCEL_KEYS if key in follow}
     ceilings = load_ceilings(ceilings_path(share))
-    measured = clip_to_ceilings(state_limits(base, state_file or None), ceilings)   # never refuse: clip and warn
-    result = project_launch(validated_merge_limits(base, bound_measured(measured, base, own), ceilings),
+    measured = state_limits(base, state_file or None)
+    bound = velocity_bound(preset, share)
+    if bound == 'motion_limits':   # the card's top speeds bound the preset's, not the lag rule's nav2_limits
+        measured = with_velocity(measured, motion_velocity(base, state_file or None))
+    measured = clip_to_ceilings(measured, ceilings)   # never refuse: clip and warn
+    applied = bound_measured(measured, base, own)
+    result = project_launch(validated_merge_limits(base, applied, ceilings),
                             {'sim': boolean(sim)}, bt_paths(share))
+    if preset:   # say where each limit came from: a card never lowers a preset silently
+        name = limits_controller(base['controller_server']['ros__parameters'])
+        section = lambda tree: (tree.get('controller_server', {}).get('ros__parameters', {}).get(name) or {})
+        print(limits_line(preset, bound, section(base), section(measured),
+                          section(result)), file=sys.stderr, flush=True)
     rectangle = hull(hull_path(share))   # an overlay footprint is refused: base has none
     for name in ('local_costmap', 'global_costmap'):
         result[name][name]['ros__parameters'].update(

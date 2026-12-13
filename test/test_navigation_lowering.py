@@ -249,5 +249,5 @@ def test_the_pool_preset_replaces_follow_path_with_rpp_and_bounds_the_measured_l
     lake = compile_navigation(params, state, sim='true')['controller_server']['ros__parameters']['FollowPath']
     assert lake['primary_controller'] == 'nav2_mppi_controller::MPPIController'
     assert (lake['vx_max'], lake['vy_max'], lake['ax_max']) == (0.4, 0.1, 0.09)
-    with pytest.raises(FileNotFoundError, match='have: lake, pool'):
+    with pytest.raises(FileNotFoundError, match='have: .*lake, pool'):
         compile_navigation(params, state, sim='true', preset='river')
