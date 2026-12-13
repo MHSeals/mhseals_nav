@@ -92,4 +92,5 @@ casters:
     version: 2
     user_env: RTK2GO_USER
     user_default: email      # unset: $EMAIL, else git user.email
+    table_version: 1         # 2026-12-13: its NTRIP 2 table wants the e-mail and then sends nothing; NTRIP 1 works
     bias_km: 5

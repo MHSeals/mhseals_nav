@@ -488,12 +488,12 @@ class Client:
         self.caster, self.env, self.connect = caster, env or {}, connect
         self.sock, self.chunks, self.rest = None, None, b''
 
-    def _open(self, mount, gga_line=None, timeout=5.0):
+    def _open(self, mount, gga_line=None, timeout=5.0, version=None):
         c = self.caster
         user, password = credentials(c, self.env) if mount else (None, None)
         if mount and needs_login(c) and not user:   # (user_default casters fall back to an e-mail first)
             raise NtripError('auth', f"{c['name']}: no credentials ({c.get('user_env')} unset)")
-        version = int(c.get('version', 2))
+        version = int(version or c.get('version', 2))
         sock = self.connect(c['host'], int(c['port']), bool(c.get('tls')), timeout)
         sock.sendall(request(mount, c['host'], c['port'], user, password, version, gga_line))
         head = b''
@@ -527,8 +527,10 @@ class Client:
         return sock
 
     def sourcetable(self, timeout=5.0):
-        """The caster's STR records (no login: tables are public on every caster we use)."""
-        sock = self._open('', timeout=timeout)
+        """The caster's STR records, asked without a login (tables are public). A caster's table_version
+        overrides its version for this one request: RTK2go (12-2026) refuses an anonymous NTRIP 2 table
+        ("well formed eMail"), answers a logged-in one as an empty stream, and serves NTRIP 1."""
+        sock = self._open('', timeout=timeout, version=self.caster.get('table_version'))
         data = self.rest
         try:
             while b'ENDSOURCETABLE' not in data:
