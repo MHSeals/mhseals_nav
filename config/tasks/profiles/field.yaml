@@ -16,9 +16,11 @@ nav_channel:
   red: [red_pole_buoy, red_light_buoy]
   green: [green_pole_buoy, green_light_buoy]
   gates: 2
-  # port: red on the left going out. any: either way counts (use if the gates are
-  # set out the other way round, or you drive the course back).
-  red_side: any
+  # Lay the gates with red on the LEFT (port) going out, as at competition: port.
+  # Laid the other way round: starboard. any: either way counts, but then the way
+  # through is guessed from where the boat stands, and a boat that starts past gate 1
+  # (or with a bad first position) takes it backwards and searches behind (sim).
+  red_side: port
   max_gate_width: 8.0     # m; a red and a green further apart are not a gate
   next_gate_horizon: 32.0 # m; how far past gate 1 the boat looks for gate 2
 
