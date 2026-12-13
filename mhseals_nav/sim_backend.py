@@ -163,6 +163,8 @@ def scene(detections, t, pose_wb, R_bc, t_bc, cfg, elements):
 
     `detections` is [(label, score, p_camera, size)]. Without a truth pose (pose_wb None) there
     are no ids and no phantoms. Velocities are ground-fixed in camera axes: 0 for the course.
+    A truth element with ``detect_as`` is reported as that label: a field-day course in a sim
+    world that has no such object (gate 2's poles as light beacons).
     """
     objects = []
     for label, score, p, size in detections:
@@ -170,6 +172,8 @@ def scene(detections, t, pose_wb, R_bc, t_bc, cfg, elements):
         if pose_wb is not None and elements:
             xy = to_world(p, pose_wb, R_bc, t_bc)[:2]
             index = match_truth(label, xy, elements, cfg['truth_match_m'])
+            if index is not None:  # a course truth may restyle one object (detect_as)
+                label = elements[index].get('detect_as') or label
         objects.append({'label': label, 'score': score, 'p': np.asarray(p, float),
                         'size': size, 'v': np.zeros(3), 'id': index})
     if pose_wb is None:

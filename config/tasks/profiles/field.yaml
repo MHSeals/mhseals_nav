@@ -1,0 +1,37 @@
+# Today's course on the water. Edit this file for the buoys you actually put out.
+#
+# Use it with one task:   astro task --task nav_channel --profile field
+# The run prints the labels it looks for ("roles ...") before it starts, and sends the
+# same list on /task/events (it is in the bag).
+#
+# Labels are the detector's class names (config/classes.yaml), for example:
+#   red_pole_buoy  green_pole_buoy  red_light_buoy  green_light_buoy
+#   red_buoy  green_buoy  black_buoy  yellow_buoy  blue_buoy
+#
+# A role can take one label or a list. With a list, any label in it fills the role.
+# Only settings the task already has can be changed here; a typo stops the run.
+
+# Navigation channel: 1 pair of pole buoys + 1 pair of light beacons = 2 gates.
+nav_channel:
+  red: [red_pole_buoy, red_light_buoy]
+  green: [green_pole_buoy, green_light_buoy]
+  gates: 2
+  # port: red on the left going out. any: either way counts (use if the gates are
+  # set out the other way round, or you drive the course back).
+  red_side: any
+  max_gate_width: 8.0     # m; a red and a green further apart are not a gate
+  next_gate_horizon: 32.0 # m; how far past gate 1 the boat looks for gate 2
+
+# Circle a buoy (astro task --task circle_test --profile field).
+circle_test:
+  mark: yellow_buoy
+
+# One gate only (astro task --task pair_test --profile field).
+pair_test:
+  red: [red_pole_buoy, red_light_buoy]
+  green: [green_pole_buoy, green_light_buoy]
+
+# Stand-ins: the label the camera reports -> the label the tasks look for.
+# Example: no black buoys today, so a yellow one plays the black one:
+#   substitute: {yellow_buoy: black_buoy}
+substitute: {}

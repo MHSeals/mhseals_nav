@@ -28,6 +28,7 @@ from mhseals_nav.tasks.actuators import fitted
 from mhseals_nav.tasks.behaviours import SpeedCap
 from mhseals_nav.tasks.conditions import Conditions
 from mhseals_nav.tasks.layout import Layout
+from mhseals_nav.tasks.params import role_map
 from mhseals_nav.tasks.recognition import Recogniser
 from mhseals_nav.tasks.search import camera_view, Coverage, load_config as load_search
 from mhseals_nav.tasks.trees import KINDS, TREES
@@ -110,6 +111,8 @@ class MissionHost:
         self.actuators = fitted(params.get('capabilities'), actuators)
         self.tree.setup(timeout=15.0, navigator=navigator, report=self.report,
                         preempt=self.preempt, runner=self.config, actuators=self.actuators)
+        self.stand_ins = params.get('substitute') or {}  # a field profile's (tasks/params.py)
+        self.roles = role_map(task, params)
         self.started = None
         self.outcome = None
 
@@ -120,6 +123,7 @@ class MissionHost:
 
         Its course-map priors (``prior`` true) replace the remembered ones.
         """
+        seen = track_memory.substitute(seen, self.stand_ins)
         self.priors = [track for track in seen if track.prior]  # republished while held
         self.heard_at = self.clock()
         self.memory = track_memory.remember(self.memory, seen, self.clock(),
@@ -219,6 +223,7 @@ class MissionHost:
                 if self.vx_max is None:
                     return None
             self.started = now
+            self.report('roles', **self.roles)  # what this run looks for, in the bag
             self.report('task_started', time_limit_s=self.timeout)
         if self.asked_vx_at is not True:
             self.scale_time(now)

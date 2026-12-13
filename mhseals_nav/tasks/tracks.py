@@ -69,6 +69,27 @@ def remember(memory, seen, now, horizon=5.0, separation=1.0, horizons=None, excl
     return kept
 
 
+def group(entry):
+    """Return one role's labels as a tuple: a label, or a list of labels that all fill it.
+
+    A field course may stand a light beacon in for a pole buoy: ``red: [red_pole_buoy,
+    red_light_buoy]`` makes either one a red marker.
+    """
+    return (entry,) if isinstance(entry, str) else tuple(entry)
+
+
+def flat(entries):
+    """Return every label the role entries name, each once, in order."""
+    return tuple(dict.fromkeys(label for entry in entries for label in group(entry)))
+
+
+def substitute(seen, table):
+    """Return ``seen`` with each label the ``table`` maps renamed (a field stand-in)."""
+    if not table:
+        return list(seen)
+    return [t._replace(label=table[t.label]) if t.label in table else t for t in seen]
+
+
 def objects(tracks, min_confidence=0.0):
     """Return the (label, x, y) view of live tracks the task leaves plan with."""
     return [(t.label, t.x, t.y) for t in tracks

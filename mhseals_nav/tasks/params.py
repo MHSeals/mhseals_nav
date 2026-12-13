@@ -39,7 +39,9 @@ def load_params(task, path=None, profile=None):
 
     A mission then takes its ``profile`` (the argument, else the YAML's own key): the
     overlay config/tasks/profiles/<profile>.yaml, merged key by key, may only change
-    keys the mission already has. A ``timeslot`` {slot_s, setup_reserve_s} sets the
+    keys the mission already has. One task alone takes the profile's block under its
+    name the same way (``--task nav_channel --profile field``). A profile's
+    ``substitute`` {label seen: label used} renames tracks as they arrive (host.py). A ``timeslot`` {slot_s, setup_reserve_s} sets the
     run's ``timeout`` (the run budget): what the slot leaves once set-up is kept back.
     """
     params = read(resolve(path) if path else config_path(f'{task}.yaml'))
@@ -51,12 +53,77 @@ def load_params(task, path=None, profile=None):
         profile = profile or params.get('profile')
         if profile:
             source = config_path(f'profiles/{profile}.yaml')
-            params = overlay(params, read(source), source)
+            top = read(source)
+            stand_ins = top.pop(SUBSTITUTE, None)
+            params = overlay(params, top, source)
             for name in params['tasks']:  # a profile's task list may name a new one
                 params.setdefault(name, load_params(name))
             params['profile'] = profile
+            if stand_ins is not None:
+                params[SUBSTITUTE] = labels_table(stand_ins, source)
         params = timeslot(params)
+    elif profile:  # one task alone: the profile's block for it, and its stand-ins
+        source = config_path(f'profiles/{profile}.yaml')
+        top = read(source)
+        params = overlay(params, top.get(task) or {}, source, f'{task}.')
+        params['profile'] = profile
+        if top.get(SUBSTITUTE) is not None:
+            params[SUBSTITUTE] = labels_table(top[SUBSTITUTE], source)
     return params
+
+
+SUBSTITUTE = 'substitute'  # a profile's {label seen: label the tasks use}
+
+
+def labels_table(table, source):
+    """Check a profile's ``substitute`` table: class names (config/classes.yaml) to class names."""
+    from mhseals_nav import classes
+    known = set(classes.names())
+    if not isinstance(table, dict):
+        raise ValueError(f'{source}: {SUBSTITUTE} is a table, seen label: label used')
+    for seen, used in table.items():
+        for label in (seen, used):
+            if label not in known:
+                raise ValueError(f'{source}: {SUBSTITUTE}: {label!r} is not a class '
+                                 f'(config/classes.yaml: {", ".join(sorted(known))})')
+    return dict(table)
+
+
+def role_map(task, params):
+    """Return the labels this run looks for, by task and role, and the stand-ins.
+
+    A role is a setting whose value is a class name or a list of them (``red``, ``mark``).
+    """
+    from mhseals_nav import classes
+    known = set(classes.names())
+
+    def roles(block):
+        out = {}
+        for key, value in block.items():
+            values = [value] if isinstance(value, str) else value
+            if isinstance(values, list) and values and all(
+                    isinstance(v, str) and v in known for v in values):
+                out[key] = value
+        return out
+
+    tasks = params.get('tasks', []) if task == 'mission' else [task]
+    blocks = {name: roles(params.get(name) or {}) if task == 'mission' else roles(params)
+              for name in tasks}
+    return {'profile': params.get('profile'), 'substitute': params.get(SUBSTITUTE) or {},
+            'tasks': {name: block for name, block in blocks.items() if block}}
+
+
+def role_text(roles):
+    """One line per task (and the stand-ins), as the run prints its role map."""
+    def labels(value):
+        return value if isinstance(value, str) else '|'.join(value)
+    lines = [f"roles (profile {roles['profile'] or 'none'}):"]
+    for name, block in roles['tasks'].items():
+        lines.append(f'  {name}: ' + ', '.join(f'{k}={labels(v)}' for k, v in block.items()))
+    if roles['substitute']:
+        lines.append('  substitute: ' + ', '.join(
+            f'{seen}->{used}' for seen, used in roles['substitute'].items()))
+    return '\n'.join(lines)
 
 
 def setting(params, assignment):
@@ -98,7 +165,7 @@ def from_mission(task, mission):
     params['search'] = {**(mission.get('search') or {}), 'task': task,
                         **(params.get('search') or {})}
     params['capabilities'] = mission.get('capabilities') or {}
-    for key in ('runner', 'conditions', 'map_frame'):
+    for key in ('runner', 'conditions', 'map_frame', 'profile', SUBSTITUTE):
         if key in mission:
             params.setdefault(key, mission[key])
     return params

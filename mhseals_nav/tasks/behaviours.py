@@ -13,7 +13,7 @@ Leaves pass routes to each other through keys named in their arguments.
 
 import math
 
-from mhseals_nav.tasks import geometry, load_config
+from mhseals_nav.tasks import geometry, load_config, tracks
 import py_trees
 from py_trees.common import Access, Status
 from py_trees.decorators import Decorator
@@ -472,7 +472,8 @@ class GateRun(Driver):
             raise ValueError(f'red_side must be port, starboard or any, not {red_side!r}')
         self.exclude, self.toward, self.red_side = tuple(exclude), toward, red_side
         self.first_radius, self.exclude_radius, self.spread = first_radius, exclude_radius, spread
-        self.key, self.red, self.green, self.limit = key, red, green, gates
+        self.key, self.limit = key, gates
+        self.red, self.green = tracks.group(red), tracks.group(green)  # a label or a list
         self.search, self.step, self.max_width, self.min_width = search, step, max_width, min_width
         self.near, self.radius, self.lookahead = near, radius, lookahead
         self.replan, self.retries, self.corner_side = replan, retries, corner_side
@@ -486,8 +487,8 @@ class GateRun(Driver):
         self.marks = []
 
     def visible_gates(self):
-        reds = self.labelled(self.red)
-        greens = reds if self.red == self.green else self.labelled(self.green)
+        reds = self.labelled(*self.red)
+        greens = reds if self.red == self.green else self.labelled(*self.green)
         gates = geometry.gate_midpoints(reds, greens, self.board.pose, self.max_width,
                                         self.min_width, self.red_side)
         if self.near and self.board.exists(self.near):

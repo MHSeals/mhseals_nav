@@ -150,6 +150,16 @@ def test_scene_adds_truth_ids_and_only_phantoms_in_view():
     assert len(sb.scene(det, 1.0, None, UNITY_AXES, np.zeros(3), c, elements)) == 1
 
 
+def test_a_truth_element_with_detect_as_is_reported_as_that_label():
+    elements = [{'label': 'red_pole_buoy', 'x': 5.0, 'y': 0.0, 'detect_as': 'red_light_buoy'},
+                {'label': 'red_pole_buoy', 'x': 5.0, 'y': 9.0}]
+    pose = (np.eye(3), np.array([0.0, 0.0, 0.0]))
+    det = [('red_pole_buoy', 0.9, np.array([0.0, 5.0, 0.0]), np.ones(3)),
+           ('red_pole_buoy', 0.9, np.array([9.0, 5.0, 0.0]), np.ones(3))]
+    seen = sb.scene(det, 0.0, pose, UNITY_AXES, np.zeros(3), cfg(), elements)
+    assert [o['label'] for o in seen] == ['red_light_buoy', 'red_pole_buoy']
+
+
 def test_zed_packet_carries_ids_tracking_ok_and_a_box_around_the_centre():
     K = sb.pinhole((1280, 720), math.radians(110.0))
     packet = sb.zed_packet(1_500_000_000, 'front_camera_link',

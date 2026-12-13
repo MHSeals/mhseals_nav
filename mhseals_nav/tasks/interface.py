@@ -36,7 +36,7 @@ from mhseals_nav.tasks import geometry, load_config, tracks
 from mhseals_nav.tasks.conditions import speed as conditions_speed
 from mhseals_nav.tasks.host import MissionHost
 from mhseals_nav.tasks.mux import mux_state, mux_suspends
-from mhseals_nav.tasks.params import load_params, setting
+from mhseals_nav.tasks.params import load_params, role_map, role_text, setting
 from mhseals_nav.tasks.trees import TREES
 from nav2_msgs.action import BackUp, NavigateThroughPoses, NavigateToPose
 from nav2_msgs.msg import SpeedLimit
@@ -565,8 +565,8 @@ def main(args=None):
     parser = argparse.ArgumentParser(description='Run one RoboBoat task tree')
     parser.add_argument('--task', choices=sorted(TREES))
     parser.add_argument('--params', help='task YAML (default: config/tasks/<task>.yaml)')
-    parser.add_argument('--profile', help='mission overlay config/tasks/profiles/<name>.yaml '
-                        "(default: the mission YAML's profile)")
+    parser.add_argument('--profile', help='overlay config/tasks/profiles/<name>.yaml, e.g. field '
+                        "(today's course); default: the mission YAML's profile")
     parser.add_argument('--set', action='append', default=[], metavar='KEY=VALUE',
                         help='change one setting of the task for this run (YAML value; '
                         'dotted into a block), e.g. --set mark=red_buoy')
@@ -584,6 +584,7 @@ def main(args=None):
             params = setting(params, assignment)
     except (KeyError, ValueError) as error:
         parser.error(str(error).strip('"'))
+    print(role_text(role_map(options.task, params)), flush=True)
     # Without rclpy's SIGINT handler, Ctrl+C reaches finish() with a live context, so
     # the final event goes out and a running Nav2 goal is cancelled. On a simulator robot
     # ($MHSEALS_SIM) it follows /clock unless --ros-args -p use_sim_time:=false says otherwise.

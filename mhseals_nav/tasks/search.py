@@ -16,7 +16,7 @@ import math
 from mhseals_nav.tasks import geometry, layout, load_config as load_task_config
 from mhseals_nav.tasks.behaviours import Driver, Leaf
 from mhseals_nav.tasks.geometry import wrap
-from mhseals_nav.tasks.tracks import Track
+from mhseals_nav.tasks.tracks import flat, group, Track
 from mhseals_nav.yaml_params import camera_fov
 import numpy as np
 import py_trees
@@ -202,6 +202,7 @@ def cue_gates(tracks, pair, origin, exclude=()):
 
 def wanted(tracks, labels, cfg):
     """Wanted tracks still worth a look: priors, weak or uncertain live ones."""
+    labels = flat(labels)
     return [t for t in tracks or () if t.label in labels and (
         t.prior or t.confidence < cfg['revisit_confidence']
         or (t.sigma or 0.0) > cfg['revisit_sigma'])]
@@ -288,6 +289,8 @@ def expanding_square(pose, step, area):
 def found(tracks, labels, cfg):
     """Tell whether the labels are tracked live (``need`` all or any) at ``min_confidence``.
 
+    An entry may be a list of labels (tracks.group): any one of them seen fills it.
+
     With ``pair`` ({label, with, min, max}), that label counts only beside its companions.
     """
     live = [t for t in tracks or () if not t.prior and t.confidence >= cfg['min_confidence']]
@@ -296,7 +299,7 @@ def found(tracks, labels, cfg):
         keep = geometry.paired([(t.label, t.x, t.y) for t in live], pair)
         live = [t for t in live if t.label != pair['label'] or (t.label, t.x, t.y) in keep]
     live = {t.label for t in live}
-    hits = [label in live for label in labels]
+    hits = [any(label in live for label in group(entry)) for entry in labels]
     return any(hits) if cfg['need'] == 'any' else all(hits)
 
 
@@ -377,7 +380,7 @@ class SearchLeaf(Driver):
 
     def send(self, route, why):
         if self.target is None:  # this strategy's first goal: tell the operator why
-            self.decide('search', f'{self.labels[0]} not seen: {why}')
+            self.decide('search', f"{'/'.join(group(self.labels[0]))} not seen: {why}")
         self.target, self.arrived = route[-1], None
         self.drive(route, why=why[:60])
 
