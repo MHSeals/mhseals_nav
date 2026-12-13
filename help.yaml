@@ -7,6 +7,7 @@ package: mhseals_nav
 summary: The boat's sense of where it is and where to go - position, cameras and lidar, navigation, tasks and RTK GPS.
 commands:
   - name: bringup
+    short: start the software by hand, layer by layer
     run: ros2 launch mhseals_nav bringup.launch.py
     level: core
     host: boat_computer
@@ -29,6 +30,7 @@ commands:
       - ros2 launch mhseals_nav bringup.launch.py layers:=localization deps:=false
 
   - name: rtk base
+    short: send GPS corrections (leave it running)
     run: ros2 run mhseals_nav rtk base
     level: core
     host: operator
@@ -52,6 +54,7 @@ commands:
       - ros2 run mhseals_nav rtk base /dev/ttyACM0 --source local --survey
 
   - name: magcal
+    short: calibrate and check the compass
     run: ros2 run mhseals_nav magcal
     level: core
     host: boat_computer
@@ -73,6 +76,7 @@ commands:
       - ros2 run mhseals_nav magcal check --yaw-deg 212.5
 
   - name: rtk status
+    short: how accurate the GPS is right now
     run: ros2 run mhseals_nav rtk status
     level: core
     host: operator
@@ -85,12 +89,14 @@ commands:
       - ros2 run mhseals_nav rtk status --watch
 
   - name: rtk ports
+    short: list GPS base receivers plugged in here
     run: ros2 run mhseals_nav rtk ports
     level: setup
     host: operator
     summary: List the GPS base receivers plugged into this laptop, best first; rtk base uses the first.
 
   - name: task
+    short: run one autonomous task
     control: true
     stop: Ctrl-C (holds the boat), or take over with the keyboard/RC
     run: ros2 run mhseals_nav run_task
@@ -107,7 +113,7 @@ commands:
     params:
       - {name: --task, required: true, choices_from: ros2 run mhseals_nav run_task --list, description: 'The task to run, e.g. nav_channel, or mission for the whole run.'}
       - {name: --params, type: path, default: auto, description: 'A settings file for the task, e.g. config/tasks/mission_2026.yaml; auto is the task''s own.'}
-      - {name: --profile, choices: [qualifying, finals], default: auto, description: "Which competition round's settings to use: qualifying or finals; auto keeps the mission's own."}
+      - {name: --profile, choices: [qualifying, finals, field], default: auto, description: "Which settings to use: qualifying or finals for a competition round, field for a test day; auto keeps the mission's own."}
       - {name: --set, default: none, description: 'Change one setting of the task for this run, KEY=VALUE (give it again for more), e.g. mark=red_buoy; a key the task does not have is refused.',
          free: any of the task's settings with its new value}
     examples:
@@ -116,6 +122,7 @@ commands:
       - ros2 run mhseals_nav run_task --task mission --params config/tasks/mission_2026.yaml
 
   - name: trial
+    short: drive a set shape and score it
     control: true
     stop: Ctrl-C (holds the boat), or take over with the keyboard/RC
     run: ros2 run mhseals_nav trial
@@ -147,6 +154,7 @@ commands:
       - ros2 run mhseals_nav trial home
 
   - name: rviz
+    short: open the 3-D map view
     run: ros2 run mhseals_nav rviz
     level: core
     summary: Open the 3-D view on this computer - the boat, its plan and the costmaps - and click a spot to send the boat there.
@@ -165,6 +173,7 @@ commands:
       - ros2 run mhseals_nav rviz field
 
   - name: view
+    short: open the camera and map view
     run: ros2 run mhseals_nav rviz field
     level: core
     summary: Open the on-the-water view on this laptop - the camera with what the detector sees boxed and labelled, beside the map, lidar and plan.
@@ -180,6 +189,7 @@ commands:
       - ros2 run mhseals_nav rviz field
 
   - name: camera snap
+    short: save one camera picture here
     run: ros2 run mhseals_nav camera_snap
     level: core
     summary: Save one picture from the boat's camera, with the detector's boxes drawn on, to this laptop - a quick look without opening the 3-D view.
@@ -196,6 +206,7 @@ commands:
       - ros2 run mhseals_nav camera_snap --topic /front_camera/preview/compressed
 
   - name: images start
+    short: start saving camera pictures
     run: ros2 run mhseals_nav images start
     level: core
     host: camera_host
@@ -218,12 +229,14 @@ commands:
       - ros2 run mhseals_nav images start --rate 2 --tag night_light_on
 
   - name: images stop
+    short: stop saving camera pictures
     run: ros2 run mhseals_nav images stop
     level: core
     host: camera_host
     summary: Stop saving camera pictures for the training set and show how many were saved.
 
   - name: images status
+    short: "are camera pictures being saved?"
     run: ros2 run mhseals_nav images status
     level: core
     host: camera_host
