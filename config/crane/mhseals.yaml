@@ -31,9 +31,10 @@ T2:
     # ros2 launch ARGS in the container: the default layers plus drive with its speed controller (what astro up
     # drive --with controller starts), so tasks (run_task needs the command mux), Nav2 (its layer needs drive) and
     # the window keys (teleop above) work as soon as the sim is up; astro up drive then finds it running and uses it.
-    # astro up mapping starts the optional mapping. The sim's bridge runs on crane's port. Nav arguments
-    # (crane sim up --nav NAME:=VALUE) are appended as given.
-    launch: mhseals_nav bringup.launch.py layers:=sensors,localization,perception,drive,navigation role:=boat_computer,camera_host robot:=sim deps:=false controller:=true ros_port:={port}
+    # astro up mapping starts the optional mapping. The sim's bridge runs on crane's port. Nav2 runs the speed
+    # ladder's fastest rung (preset ladder_08, config/nav2_presets): the gate channel in about 37 s against about 90 s
+    # on the default. Nav arguments (crane sim up --nav NAME:=VALUE, e.g. preset:=lake) are appended and win.
+    launch: mhseals_nav bringup.launch.py layers:=sensors,localization,perception,drive,navigation role:=boat_computer,camera_host robot:=sim deps:=false controller:=true preset:=ladder_08 ros_port:={port}
     container: sim_up_ros
     label: sim_up=1
     ip: 127.0.0.1
@@ -51,10 +52,10 @@ T2:
         alive: 'pgrep -f -- {match}'              # exit 0 while any is left
         kill: ['pkill -KILL -f -- {match}']
         stop_s: 20                                # TERM, then this long, then KILL; then the same again
-        start: ['ros2 launch mhseals_nav bringup.launch.py layers:=navigation role:=boat_computer robot:=sim deps:=false{args}']
+        start: ['ros2 launch mhseals_nav bringup.launch.py layers:=navigation role:=boat_computer robot:=sim deps:=false preset:=ladder_08{args}']
         ready: {nodes: [bt_navigator], state: 'ros2 lifecycle get /{node}', expect: active}
         ready_s: 90
-    # The container mirrors astro_dock's dev container (.devcontainer/docker-compose.yml), so `astro on sim` works
+    # The container mirrors astro_dock's dev container (.devcontainer/docker-compose.yml), so `astro use sim` works
     # inside it. {dock} the checkout, {ws} workspace, {run} the state dir, {home} $HOME. A nav argument's host path
     # under a mount is passed as the container sees it.
     image: {env: ASTRO_IMAGE, compose: .devcontainer/docker-compose.yml}
@@ -70,14 +71,15 @@ T2:
              '{home}/.config/astro:/home/roboboat/.config/astro']
     dirs: ['{home}/.config/mhseals', '{home}/.config/astro', '{dock}/bags/sim']
   # What crane sim status suggests next, while the sim runs and once it is down.
-  next_up: ['astro on sim',
-            'astro rec start ... ; astro test ... ; astro trial ...   (astro sim down when done)']
+  next_up: ['astro start, then astro use sim   (a shell on the sim; astro up shows what crane started)',
+            'rviz2   (the boat, its plan and the costmap; 2D Goal Pose sends it a goal)',
+            'astro move 0.5   (forward for 3 s) ; astro task --task nav_channel --profile field ; astro test ...']
   next_down: ['astro sim up']
 T1:
   ros:
     # The T1 twin publishes the raw sensor topics itself: no sensors or perception layer. sensors: the real EKFs
     # run on them; truth: the twin's odometry, no EKFs. Both start drive with its controller, as T2 does.
     launch:
-      sensors: mhseals_nav bringup.launch.py layers:=localization,drive,navigation role:=boat_computer robot:=sim deps:=false controller:=true
-      truth: mhseals_nav bringup.launch.py layers:=drive,navigation role:=boat_computer robot:=sim deps:=false controller:=true
+      sensors: mhseals_nav bringup.launch.py layers:=localization,drive,navigation role:=boat_computer robot:=sim deps:=false controller:=true preset:=ladder_08
+      truth: mhseals_nav bringup.launch.py layers:=drive,navigation role:=boat_computer robot:=sim deps:=false controller:=true preset:=ladder_08
     ready_nodes: {sensors: [ekf_local, bt_navigator, command_mux, calibrated_velocity_controller], truth: [bt_navigator, command_mux, calibrated_velocity_controller]}
